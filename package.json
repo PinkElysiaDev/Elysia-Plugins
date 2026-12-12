@@ -27,11 +27,12 @@
     "test:smoke": "node scripts/verify-exports.mjs",
     "check:capabilities": "node scripts/check-capabilities.mjs --manifest ../Elysia-AI/dist/capabilities-manifest.json --write-manifest dist/capabilities-manifest.json",
     "check:deps": "node scripts/check-deps.mjs && pnpm run check:capabilities",
+    "check:docs": "node scripts/docs-check.mjs",
     "switch:link": "node scripts/switch-dep-mode.mjs --mode=link",
     "switch:file": "node scripts/switch-dep-mode.mjs --mode=file",
     "switch:semver": "node scripts/switch-dep-mode.mjs --mode=semver",
     "precheck": "node scripts/ensure-built.mjs",
-    "check": "pnpm run typecheck && pnpm run lint && pnpm run check:deps && pnpm run test:smoke && pnpm run test"
+    "check": "pnpm run typecheck && pnpm run lint && pnpm run check:deps && pnpm run check:docs && pnpm run test:smoke && pnpm run test"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.10",

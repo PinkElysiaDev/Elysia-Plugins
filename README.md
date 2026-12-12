@@ -22,24 +22,31 @@ Official general-purpose capabilities, IM platform adapters, LLM providers, and 
 - `@elysia-ai/llm-anthropic` (`plugins/llm-anthropic`) — Anthropic Messages streaming & prompt caching provider
 - `@elysia-ai/starter` (`apps/starter`) — Minimal zero-code bot starter workspace
 
+### Design Docs (`docs/`)
+- [Plugins Documentation Index](docs/README.md)
+- [61 · Four-Dimensional Memory (`@elysia-ai/plugin-memory`)](docs/61-plugin-memory.md)
+- [62 · MCP Client & Atomic Swap (`@elysia-ai/plugin-mcp`)](docs/62-plugin-mcp.md)
+- [65 · Multi-Channel TTS (`@elysia-ai/plugin-tts`)](docs/65-plugin-tts.md)
+
 ## Local Multi-Repository Development
 
-This repository links against sibling `../Elysia-AI` via relative `file:` dependencies by default:
+This repository links against sibling `../Elysia-AI` via live `link:` symlinks by default (`scripts/ensure-built.mjs` automatically verifies sibling build freshness and catches stale `dist/` artifacts before typecheck/test):
 
 ```bash
 # 1. Build sibling core framework first
-cd ../Elysia-AI && pnpm install --frozen-lockfile && pnpm run build && pnpm run check:capabilities
+cd ../Elysia-AI && pnpm install --frozen-lockfile && pnpm run build && pnpm run build:capabilities-manifest
 
 # 2. Install, build, and verify Elysia-Plugins
 cd ../Elysia-Plugins
 pnpm install --frozen-lockfile
 pnpm run build
+pnpm run build:capabilities-manifest
 pnpm run check
 ```
 
-To switch between local `file:` sibling links and npm semver ranges (`^0.1.0`) for publishing:
+To switch between local `link:` sibling links and npm semver ranges (`^0.1.0`) for publishing:
 
 ```bash
-node scripts/switch-dep-mode.mjs --mode=semver --dry-run
-node scripts/switch-dep-mode.mjs --mode=file
+pnpm run switch:semver -- --dry-run
+pnpm run switch:link
 ```
