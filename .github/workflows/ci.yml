@@ -6,6 +6,11 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      core_ref:
+        description: Optional git ref/SHA override for sibling Elysia-AI core repository
+        required: false
+        type: string
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -25,10 +30,22 @@ jobs:
         with:
           path: Elysia-Plugins
 
+      - name: Resolve pinned sibling refs
+        id: sibling-refs
+        run: |
+          CORE_REF="${{ inputs.core_ref || vars.ELYSIA_CORE_REF }}"
+          if [ -z "${CORE_REF}" ]; then
+            CORE_REF="$(node -e "const r = JSON.parse(require('node:fs').readFileSync('Elysia-Plugins/sibling-refs.json', 'utf8')); if (!r['Elysia-AI']) process.exit(1); console.log(r['Elysia-AI'])")"
+          fi
+          echo "core_ref=${CORE_REF}" >> "${GITHUB_OUTPUT}"
+          echo "Resolved sibling Elysia-AI ref: ${CORE_REF}"
+
       - name: Checkout sibling Elysia-AI core
         uses: actions/checkout@v4
         with:
           repository: ${{ github.repository_owner }}/Elysia-AI
+          ref: ${{ steps.sibling-refs.outputs.core_ref }}
+          token: ${{ secrets.ELYSIA_CROSS_REPO_TOKEN || github.token }}
           path: Elysia-AI
 
       - name: Setup pnpm
@@ -68,6 +85,10 @@ jobs:
         working-directory: Elysia-Plugins
         run: pnpm run check:deps
 
+      - name: Check plugins docs and cross-repo links
+        working-directory: Elysia-Plugins
+        run: pnpm run check:docs
+
       - name: Verify package exports
         working-directory: Elysia-Plugins
         run: pnpm run test:smoke
@@ -77,7 +98,7 @@ jobs:
         run: pnpm run test:ci
 
   postgres-contract:
-    name: Live PostgreSQL 16 Plugin Contract
+    name: Live PostgreSQL 16 Plugin Contract (3 Tables)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     services:
@@ -100,10 +121,21 @@ jobs:
         with:
           path: Elysia-Plugins
 
+      - name: Resolve pinned sibling refs
+        id: sibling-refs
+        run: |
+          CORE_REF="${{ inputs.core_ref || vars.ELYSIA_CORE_REF }}"
+          if [ -z "${CORE_REF}" ]; then
+            CORE_REF="$(node -e "const r = JSON.parse(require('node:fs').readFileSync('Elysia-Plugins/sibling-refs.json', 'utf8')); if (!r['Elysia-AI']) process.exit(1); console.log(r['Elysia-AI'])")"
+          fi
+          echo "core_ref=${CORE_REF}" >> "${GITHUB_OUTPUT}"
+
       - name: Checkout sibling Elysia-AI core
         uses: actions/checkout@v4
         with:
           repository: ${{ github.repository_owner }}/Elysia-AI
+          ref: ${{ steps.sibling-refs.outputs.core_ref }}
+          token: ${{ secrets.ELYSIA_CROSS_REPO_TOKEN || github.token }}
           path: Elysia-AI
 
       - name: Setup pnpm
@@ -154,10 +186,21 @@ jobs:
         with:
           path: Elysia-Plugins
 
+      - name: Resolve pinned sibling refs
+        id: sibling-refs
+        run: |
+          CORE_REF="${{ inputs.core_ref || vars.ELYSIA_CORE_REF }}"
+          if [ -z "${CORE_REF}" ]; then
+            CORE_REF="$(node -e "const r = JSON.parse(require('node:fs').readFileSync('Elysia-Plugins/sibling-refs.json', 'utf8')); if (!r['Elysia-AI']) process.exit(1); console.log(r['Elysia-AI'])")"
+          fi
+          echo "core_ref=${CORE_REF}" >> "${GITHUB_OUTPUT}"
+
       - name: Checkout sibling Elysia-AI core
         uses: actions/checkout@v4
         with:
           repository: ${{ github.repository_owner }}/Elysia-AI
+          ref: ${{ steps.sibling-refs.outputs.core_ref }}
+          token: ${{ secrets.ELYSIA_CROSS_REPO_TOKEN || github.token }}
           path: Elysia-AI
 
       - name: Setup pnpm
