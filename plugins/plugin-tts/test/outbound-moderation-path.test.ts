@@ -69,6 +69,7 @@ describe('plugin-tts outbound moderation path tests (R4-N9)', () => {
     }
 
     const kernel = await createKernel({
+      rootDir: workspace.rootDir,
       logLevel: LogLevel.ERROR,
       logDestination: { write() {} },
     })
@@ -133,7 +134,7 @@ describe('plugin-tts outbound moderation path tests (R4-N9)', () => {
       expect(blockedSpeak).toEqual({ utteranceId: '', queuedSentences: 0 })
       expect(synthesizedTexts).toHaveLength(1)
     } finally {
-      await kernel.shutdown(ShutdownReason.MANUAL)
+      await kernel.shutdown({ reason: ShutdownReason.MANUAL })
       await workspace.cleanup()
     }
   })

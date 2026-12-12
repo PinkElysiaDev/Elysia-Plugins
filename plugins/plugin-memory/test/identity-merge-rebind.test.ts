@@ -32,6 +32,7 @@ describe('plugin-memory identity merge rebind failure surfacing and retry (R4-N1
     }
 
     const kernel = await createKernel({
+      rootDir: process.cwd(),
       logLevel: LogLevel.ERROR,
       logDestination: { write() {} },
     })
@@ -99,7 +100,7 @@ describe('plugin-memory identity merge rebind failure surfacing and retry (R4-N1
       })
       expect(afterRetry.map((item) => item.title).sort()).toEqual(['Favorite tea', 'Timezone'])
     } finally {
-      await kernel.shutdown(ShutdownReason.MANUAL)
+      await kernel.shutdown({ reason: ShutdownReason.MANUAL })
     }
   })
 })
