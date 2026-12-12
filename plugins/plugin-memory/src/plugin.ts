@@ -59,6 +59,7 @@ export const MEMORY_SERVICE_KEY = 'memory' as const
 const MEMORY_LOGGER_SCOPE = 'plugin-memory'
 const MEMORY_EFFECT_LABEL = 'plugin-memory:service'
 const AGENT_SERVICE_KEY = 'agent'
+const IDENTITY_SERVICE_KEY = 'identity'
 const LLM_SERVICE_KEY = 'llm'
 const WEBUI_SERVICE_KEY = 'webui'
 const DEFAULT_DREAM_SWEEP_INTERVAL_MS = 6 * 60 * 60 * 1_000
@@ -320,6 +321,33 @@ export class MemoryPluginService extends Service {
       this.attachAgentIfAvailable()
       this.attachWebuiExplorerIfAvailable()
 
+      const handledMergeEvents = new WeakSet<IdentityUsersMergedEvent>()
+      const runDedupedMergeRebind = async (event: IdentityUsersMergedEvent): Promise<void> => {
+        if (handledMergeEvents.has(event)) return
+        handledMergeEvents.add(event)
+        await this.handleIdentityUsersMerged(event, logger)
+      }
+      let detachDirectIdentityMerge: Disposable | null = null
+      const bindDirectIdentityMerge = (identityCandidate: unknown): void => {
+        detachDirectIdentityMerge?.()
+        detachDirectIdentityMerge = null
+        const seam = identityCandidate as
+          | {
+              onUsersMerged?(
+                listener: (event: IdentityUsersMergedEvent) => Promise<void>,
+                name?: string,
+              ): Disposable
+            }
+          | undefined
+        if (typeof seam?.onUsersMerged === 'function') {
+          detachDirectIdentityMerge = seam.onUsersMerged(
+            runDedupedMergeRebind,
+            'plugin-memory:entries',
+          )
+        }
+      }
+      bindDirectIdentityMerge(this.serviceCtx.get(IDENTITY_SERVICE_KEY, true))
+
       const unsubscribeServiceEvents = this.serviceCtx.on(
         'internal/service',
         (serviceName, value) => {
@@ -327,6 +355,8 @@ export class MemoryPluginService extends Service {
             this.handleAgentServiceChanged(value)
           } else if (serviceName === WEBUI_SERVICE_KEY) {
             this.handleWebuiServiceChanged(value)
+          } else if (serviceName === IDENTITY_SERVICE_KEY) {
+            bindDirectIdentityMerge(value)
           }
         },
       )
@@ -335,7 +365,7 @@ export class MemoryPluginService extends Service {
         this.handleTurnEnd(event, logger),
       )
       const unsubscribeIdentityMerged = this.serviceCtx.on('identity/users-merged', (event) =>
-        this.handleIdentityUsersMerged(event, logger),
+        runDedupedMergeRebind(event),
       )
 
       const sweepIntervalMs = Math.max(
@@ -349,6 +379,8 @@ export class MemoryPluginService extends Service {
       return async () => {
         this.isInitialized = false
         stopDreamTimer()
+        detachDirectIdentityMerge?.()
+        detachDirectIdentityMerge = null
         unsubscribeIdentityMerged()
         unsubscribeTurnEnd()
         unsubscribeServiceEvents()
