@@ -64,6 +64,7 @@ describe('plugin-tts outbound moderation path tests (R4-N9)', () => {
         return {
           audioBytes: new Uint8Array([0x52, 0x49, 0x46, 0x46]),
           format: req.format as TtsAudioFormat,
+          voice: 'alloy',
         }
       },
     }
@@ -84,12 +85,8 @@ describe('plugin-tts outbound moderation path tests (R4-N9)', () => {
       await kernel.mountRootChild(RootChildGroup.BUSINESS, I18nServiceImpl)
       await kernel.mountRootChild(RootChildGroup.BUSINESS, RuntimeServiceImpl)
 
-      let playbackSeq = 0
       const audioSink = {
-        async play() {
-          playbackSeq += 1
-          return { playbackId: `pb-${String(playbackSeq)}` }
-        },
+        async play() {},
         async stop() {},
       }
 
@@ -114,7 +111,7 @@ describe('plugin-tts outbound moderation path tests (R4-N9)', () => {
           enabled: true,
           config: { voice: 'alloy', model: 'tts-1', apiKey: `${'$'}{secret:openai_key}` },
         },
-        { role: 'owner', userId: 'owner-1' },
+        { role: 'owner', actorId: 'owner-1' },
       )
 
       // 1. Redact mode: secrets and blocked keywords are scrubbed BEFORE reaching synthesize() / driver.
