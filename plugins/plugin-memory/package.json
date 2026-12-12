@@ -49,9 +49,9 @@
     }
   },
   "dependencies": {
-    "@elysia-ai/agent": "file:../../../Elysia-AI/packages/agent",
-    "@elysia-ai/database": "file:../../../Elysia-AI/packages/database",
-    "@elysia-ai/kernel": "file:../../../Elysia-AI/packages/kernel",
+    "@elysia-ai/agent": "link:../../../Elysia-AI/packages/agent",
+    "@elysia-ai/database": "link:../../../Elysia-AI/packages/database",
+    "@elysia-ai/kernel": "link:../../../Elysia-AI/packages/kernel",
     "kysely": "^0.29.9",
     "zod": "^4.6.7"
   },

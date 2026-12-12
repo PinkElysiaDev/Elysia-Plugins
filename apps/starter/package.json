@@ -13,11 +13,11 @@
     "validate": "elysia config validate"
   },
   "dependencies": {
-    "@elysia-ai/adapter-onebot": "file:../../plugins/adapter-onebot",
-    "@elysia-ai/cli": "file:../../../Elysia-AI/apps/cli",
-    "@elysia-ai/llm-anthropic": "file:../../plugins/llm-anthropic",
-    "@elysia-ai/llm-openai": "file:../../plugins/llm-openai",
-    "@elysia-ai/tools-core": "file:../../plugins/tools-core"
+    "@elysia-ai/adapter-onebot": "workspace:*",
+    "@elysia-ai/cli": "link:../../../Elysia-AI/apps/cli",
+    "@elysia-ai/llm-anthropic": "workspace:*",
+    "@elysia-ai/llm-openai": "workspace:*",
+    "@elysia-ai/tools-core": "workspace:*"
   },
   "license": "MIT"
 }

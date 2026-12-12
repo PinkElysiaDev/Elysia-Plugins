@@ -40,8 +40,8 @@
     }
   },
   "dependencies": {
-    "@elysia-ai/agent": "file:../../../Elysia-AI/packages/agent",
-    "@elysia-ai/kernel": "file:../../../Elysia-AI/packages/kernel",
+    "@elysia-ai/agent": "link:../../../Elysia-AI/packages/agent",
+    "@elysia-ai/kernel": "link:../../../Elysia-AI/packages/kernel",
     "zod": "^4.6.7"
   },
   "license": "MIT"
