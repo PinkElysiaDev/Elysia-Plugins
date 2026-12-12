@@ -1,0 +1,695 @@
+import {
+  type AgentSessionRecord,
+  DEFAULT_RECALL_MAX_ITEMS,
+  DEFAULT_RECALL_TOKEN_BUDGET,
+  DEFAULT_SPILL_READ_BYTES,
+  MAX_SPILL_READ_BYTES,
+  MemoryScene,
+} from '@elysia-ai/agent'
+import {
+  type Context,
+  type Disposable,
+  definePlugin,
+  orderedEffect,
+  type PluginDefinition,
+} from '@elysia-ai/kernel'
+import { z } from 'zod'
+import {
+  createExecTool,
+  DEFAULT_EXEC_MAX_OUTPUT_BYTES,
+  DEFAULT_EXEC_TIMEOUT_MS,
+  EXEC_CAPABILITY,
+  MAX_EXEC_MAX_OUTPUT_BYTES,
+  MAX_EXEC_TIMEOUT_MS,
+  MIN_EXEC_MAX_OUTPUT_BYTES,
+  MIN_EXEC_TIMEOUT_MS,
+} from './exec.ts'
+import {
+  createMemoryRecallTool,
+  createMemorySaveTool,
+  MAX_MEMORY_RECALL_ITEMS,
+  MAX_MEMORY_RECALL_TOKENS,
+  MEMORY_RECALL_CAPABILITY,
+  MEMORY_SAVE_CAPABILITY,
+  type MemorySessionScopeResolver,
+  type MemoryToolServiceFacade,
+  type MemoryToolSessionScope,
+  MIN_MEMORY_RECALL_ITEMS,
+  MIN_MEMORY_RECALL_TOKENS,
+} from './memory.ts'
+import {
+  createSpillReadTool,
+  SPILL_READ_CAPABILITY,
+  type SpillReadStoreFacade,
+} from './spill-read.ts'
+import {
+  createRuntimeStatusTool,
+  RUNTIME_STATUS_CAPABILITY,
+  type RuntimeProcessMetrics,
+} from './status.ts'
+import {
+  createGetTimeTool,
+  GET_TIME_CAPABILITY,
+  isValidTimeZone,
+  MAX_TIMEZONE_LENGTH,
+} from './time.ts'
+import {
+  createWebFetchTool,
+  DEFAULT_WEB_FETCH_MAX_BYTES,
+  DEFAULT_WEB_FETCH_MAX_CHARS,
+  DEFAULT_WEB_FETCH_MAX_REDIRECTS,
+  DEFAULT_WEB_FETCH_TIMEOUT_MS,
+  type DnsLookupFn,
+  MAX_FETCH_TIMEOUT_MS,
+  MAX_REDIRECT_HOPS_LIMIT,
+  MAX_RESPONSE_BYTES_LIMIT,
+  MAX_SUMMARY_CHARS_LIMIT,
+  MAX_USER_AGENT_LENGTH,
+  MIN_FETCH_TIMEOUT_MS,
+  MIN_REDIRECT_HOPS,
+  MIN_RESPONSE_BYTES,
+  MIN_SUMMARY_CHARS,
+  WEB_FETCH_CAPABILITY,
+  type WebFetchFn,
+} from './web-fetch.ts'
+
+/** Canonical workspace package identifier for `@elysia-ai/tools-core`. */
+export const TOOLS_CORE_PACKAGE_NAME = '@elysia-ai/tools-core' as const
+
+/** Canonical Cordis plugin name registered by `@elysia-ai/tools-core`. */
+export const TOOLS_CORE_PLUGIN_NAME = 'tools-core' as const
+
+const MIN_CONFIG_STRING_LENGTH = 1
+const DIRECT_CONVERSATION_KEY_PREFIX = 'dm:'
+const PERMISSIONS_SERVICE_KEY = 'permissions' as const
+const TOOLS_CORE_PERMISSIONS_ADDON_NAME = 'tools-core:permissions' as const
+const TOOLS_CORE_CAPABILITIES_EFFECT_LABEL = 'tools-core:capabilities'
+const DEFAULT_TOOL_CAPABILITY_TIER: PermissionsCapabilityDefaultTier = 'member'
+const ADMIN_TOOL_CAPABILITY_TIER: PermissionsCapabilityDefaultTier = 'admin'
+
+/** Semantic default authorization tier accepted by {@link PermissionsCapabilitySpec}. */
+export type PermissionsCapabilityDefaultTier =
+  | 'guest'
+  | 'member'
+  | 'moderator'
+  | 'admin'
+  | 'owner'
+  | 'deny'
+
+/**
+ * Lightweight structural capability registration descriptor aligned with
+ * `ctx.permissions.registerCapability` without coupling `@elysia-ai/tools-core`
+ * to `@elysia-ai/runtime`.
+ */
+export interface PermissionsCapabilitySpec {
+  /** Stable capability identifier (e.g. `tool:core.get_time`). */
+  readonly id: string
+  /** Clear human-readable capability description displayed in permission views. */
+  readonly description: string
+  /** Semantic default role tier required when no explicit policy matches. */
+  readonly defaultTier: PermissionsCapabilityDefaultTier
+}
+
+/**
+ * Lightweight structural seam satisfied by the optional `ctx.permissions` service
+ * for dynamic capability registration without adding an `@elysia-ai/runtime` dependency.
+ */
+export interface PermissionsCapabilityRegistrar {
+  /** Register a capability point and return a {@link Disposable} to unregister it. */
+  registerCapability(spec: PermissionsCapabilitySpec): Disposable
+}
+
+const GET_TIME_CAPABILITY_SPEC: PermissionsCapabilitySpec = Object.freeze({
+  id: GET_TIME_CAPABILITY,
+  description: 'Query current date and time in UTC or a specified IANA time zone via core.get_time',
+  defaultTier: DEFAULT_TOOL_CAPABILITY_TIER,
+})
+
+const RUNTIME_STATUS_CAPABILITY_SPEC: PermissionsCapabilitySpec = Object.freeze({
+  id: RUNTIME_STATUS_CAPABILITY,
+  description:
+    'Read sanitized Node.js runtime health and registered tool counts via core.runtime_status',
+  defaultTier: DEFAULT_TOOL_CAPABILITY_TIER,
+})
+
+const WEB_FETCH_CAPABILITY_SPEC: PermissionsCapabilitySpec = Object.freeze({
+  id: WEB_FETCH_CAPABILITY,
+  description: 'Fetch read-only public web page summaries with SSRF protection via core.web_fetch',
+  defaultTier: DEFAULT_TOOL_CAPABILITY_TIER,
+})
+
+const MEMORY_RECALL_CAPABILITY_SPEC: PermissionsCapabilitySpec = Object.freeze({
+  id: MEMORY_RECALL_CAPABILITY,
+  description: 'Search and recall scoped long-term memories via core.memory_recall',
+  defaultTier: DEFAULT_TOOL_CAPABILITY_TIER,
+})
+
+const MEMORY_SAVE_CAPABILITY_SPEC: PermissionsCapabilitySpec = Object.freeze({
+  id: MEMORY_SAVE_CAPABILITY,
+  description: 'Persist scoped long-term memories via core.memory_save',
+  defaultTier: DEFAULT_TOOL_CAPABILITY_TIER,
+})
+
+const SPILL_READ_CAPABILITY_SPEC: PermissionsCapabilitySpec = Object.freeze({
+  id: SPILL_READ_CAPABILITY,
+  description: 'Read paginated UTF-8 slices from spilled tool output files via core.spill_read',
+  defaultTier: DEFAULT_TOOL_CAPABILITY_TIER,
+})
+
+const EXEC_CAPABILITY_SPEC: PermissionsCapabilitySpec = Object.freeze({
+  id: EXEC_CAPABILITY,
+  description: 'Execute sandboxed OS commands via opt-in core.exec (shell=false, admin approval)',
+  defaultTier: ADMIN_TOOL_CAPABILITY_TIER,
+})
+
+/**
+ * Zod v4 configuration schema for the `@elysia-ai/tools-core` plugin.
+ */
+export const ToolsCoreConfigSchema = z
+  .object({
+    /** Optional default IANA time zone used by `core.get_time` when omitted by callers. */
+    defaultTimeZone: z
+      .string()
+      .trim()
+      .min(MIN_CONFIG_STRING_LENGTH)
+      .max(MAX_TIMEZONE_LENGTH)
+      .refine(isValidTimeZone, 'Invalid IANA time zone identifier')
+      .optional(),
+    /** Configuration governing the read-only `core.web_fetch` tool. */
+    webFetch: z
+      .object({
+        /** Whether to register `core.web_fetch` on `ctx.agent` (defaults to `true`). */
+        isEnabled: z.boolean().default(true),
+        /** Hard ceiling on bytes streamed per HTTP response (defaults to 256 KiB). */
+        maxBytes: z
+          .number()
+          .int()
+          .min(MIN_RESPONSE_BYTES)
+          .max(MAX_RESPONSE_BYTES_LIMIT)
+          .default(DEFAULT_WEB_FETCH_MAX_BYTES),
+        /** Maximum rendered summary characters returned to the model (defaults to 16,000). */
+        maxChars: z
+          .number()
+          .int()
+          .min(MIN_SUMMARY_CHARS)
+          .max(MAX_SUMMARY_CHARS_LIMIT)
+          .default(DEFAULT_WEB_FETCH_MAX_CHARS),
+        /** Default per-request timeout in milliseconds (defaults to 15,000ms). */
+        timeoutMs: z
+          .number()
+          .int()
+          .min(MIN_FETCH_TIMEOUT_MS)
+          .max(MAX_FETCH_TIMEOUT_MS)
+          .default(DEFAULT_WEB_FETCH_TIMEOUT_MS),
+        /** Maximum redirect hops followed with per-hop SSRF re-validation (defaults to 5). */
+        maxRedirects: z
+          .number()
+          .int()
+          .min(MIN_REDIRECT_HOPS)
+          .max(MAX_REDIRECT_HOPS_LIMIT)
+          .default(DEFAULT_WEB_FETCH_MAX_REDIRECTS),
+        /** Optional custom `User-Agent` header sent on outbound GET requests. */
+        userAgent: z
+          .string()
+          .trim()
+          .min(MIN_CONFIG_STRING_LENGTH)
+          .max(MAX_USER_AGENT_LENGTH)
+          .optional(),
+      })
+      .prefault({}),
+    /** Configuration governing `core.memory_recall` and `core.memory_save` tools. */
+    memory: z
+      .object({
+        /** Whether to register memory recall/save tools when `ctx.agent.memory` exists (defaults to `true`). */
+        isEnabled: z.boolean().default(true),
+        /** Default maximum recalled memory items when omitted by callers (defaults to `12`). */
+        defaultMaxItems: z
+          .number()
+          .int()
+          .min(MIN_MEMORY_RECALL_ITEMS)
+          .max(MAX_MEMORY_RECALL_ITEMS)
+          .default(DEFAULT_RECALL_MAX_ITEMS),
+        /** Default token budget for memory recall when omitted by callers (defaults to `1500`). */
+        defaultMaxTokens: z
+          .number()
+          .int()
+          .min(MIN_MEMORY_RECALL_TOKENS)
+          .max(MAX_MEMORY_RECALL_TOKENS)
+          .default(DEFAULT_RECALL_TOKEN_BUDGET),
+      })
+      .prefault({}),
+    /** Configuration governing the read-only `core.spill_read` tool. */
+    spillRead: z
+      .object({
+        /** Whether to register `core.spill_read` when `ctx.agent.spills` exists (defaults to `true`). */
+        isEnabled: z.boolean().default(true),
+        /** Default byte page size per `core.spill_read` call (defaults to `8192`). */
+        defaultMaxBytes: z
+          .number()
+          .int()
+          .min(1)
+          .max(MAX_SPILL_READ_BYTES)
+          .default(DEFAULT_SPILL_READ_BYTES),
+        /** Hard maximum byte page size per `core.spill_read` call (defaults to `65536`). */
+        maxBytesLimit: z
+          .number()
+          .int()
+          .min(1)
+          .max(MAX_SPILL_READ_BYTES)
+          .default(MAX_SPILL_READ_BYTES),
+      })
+      .prefault({}),
+    /** Configuration governing the opt-in sandboxed `core.exec` tool (disabled by default). */
+    exec: z
+      .object({
+        /** Whether to register `core.exec` on `ctx.agent` (defaults to `false`). */
+        isEnabled: z.boolean().default(false),
+        /** Per-call execution timeout in milliseconds (defaults to 30,000ms). */
+        timeoutMs: z
+          .number()
+          .int()
+          .min(MIN_EXEC_TIMEOUT_MS)
+          .max(MAX_EXEC_TIMEOUT_MS)
+          .default(DEFAULT_EXEC_TIMEOUT_MS),
+        /** Per-stream stdout/stderr capture ceiling in UTF-8 bytes (defaults to 65,536). */
+        maxOutputBytes: z
+          .number()
+          .int()
+          .min(MIN_EXEC_MAX_OUTPUT_BYTES)
+          .max(MAX_EXEC_MAX_OUTPUT_BYTES)
+          .default(DEFAULT_EXEC_MAX_OUTPUT_BYTES),
+      })
+      .prefault({}),
+  })
+  .prefault({})
+
+/** Validated configuration type inferred from {@link ToolsCoreConfigSchema}. */
+export type ToolsCoreConfig = z.infer<typeof ToolsCoreConfigSchema>
+
+/** Standard Cordis config schema export alias for loader introspection. */
+export const Config = ToolsCoreConfigSchema
+
+/**
+ * Optional runtime dependency overrides accepted by {@link createToolsCorePlugin}
+ * for deterministic integration testing or custom network/clock/storage wiring.
+ */
+export interface ToolsCoreRuntimeOptions {
+  /** Injectable wall-clock function for `core.get_time`. */
+  readonly now?: () => number
+  /** Injectable HTTP fetch function for `core.web_fetch`. */
+  readonly fetchFn?: WebFetchFn
+  /** Injectable DNS resolver for `core.web_fetch` SSRF checks. */
+  readonly dnsLookup?: DnsLookupFn
+  /** Injectable anti-injection boundary nonce generator for `core.web_fetch`. */
+  readonly createBoundaryNonce?: () => string
+  /** Injectable runtime metrics reader for `core.runtime_status`. */
+  readonly readProcessMetrics?: () => RuntimeProcessMetrics
+  /** Injectable memory service facade overriding `ctx.agent.memory`. */
+  readonly memoryService?: MemoryToolServiceFacade
+  /** Injectable authoritative session scope resolver overriding `ctx.agent.getSession`. */
+  readonly resolveSessionScope?: MemorySessionScopeResolver
+  /** Injectable spill store facade overriding `ctx.agent.spills`. */
+  readonly spillStore?: SpillReadStoreFacade
+}
+
+interface AgentSessionLookupFacade {
+  getSession(sessionId: string): Promise<AgentSessionRecord | null>
+}
+
+function createAgentSessionScopeResolver(agent: unknown): MemorySessionScopeResolver | undefined {
+  if (
+    typeof agent !== 'object' ||
+    agent === null ||
+    typeof (agent as Partial<AgentSessionLookupFacade>).getSession !== 'function'
+  ) {
+    return undefined
+  }
+  const sessionLookup = agent as AgentSessionLookupFacade
+  return async (sessionId: string): Promise<MemoryToolSessionScope | null> => {
+    const session = await sessionLookup.getSession(sessionId)
+    if (session === null) return null
+    const isDirect = session.conversationKey.startsWith(DIRECT_CONVERSATION_KEY_PREFIX)
+    return Object.freeze({
+      scene: isDirect ? MemoryScene.DIRECT : MemoryScene.GROUP,
+      platform: session.platform,
+      guildId: null,
+      channelId: session.channelId,
+      ownerUserId: session.ownerUserId,
+    })
+  }
+}
+
+function readAgentMemoryFacade(agent: unknown): MemoryToolServiceFacade | null {
+  if (typeof agent !== 'object' || agent === null || !('memory' in agent)) {
+    return null
+  }
+  try {
+    const candidate = (agent as { readonly memory?: unknown }).memory
+    if (
+      typeof candidate === 'object' &&
+      candidate !== null &&
+      typeof (candidate as MemoryToolServiceFacade).recall === 'function' &&
+      typeof (candidate as MemoryToolServiceFacade).upsert === 'function'
+    ) {
+      return candidate as MemoryToolServiceFacade
+    }
+    return null
+  } catch {
+    return null
+  }
+}
+
+function readAgentSpillFacade(agent: unknown): SpillReadStoreFacade | null {
+  if (typeof agent !== 'object' || agent === null || !('spills' in agent)) {
+    return null
+  }
+  try {
+    const candidate = (agent as { readonly spills?: unknown }).spills
+    if (
+      typeof candidate === 'object' &&
+      candidate !== null &&
+      typeof (candidate as SpillReadStoreFacade).readSlice === 'function'
+    ) {
+      return candidate as SpillReadStoreFacade
+    }
+    return null
+  } catch {
+    return null
+  }
+}
+
+function isPermissionsCapabilityRegistrar(
+  candidate: unknown,
+): candidate is PermissionsCapabilityRegistrar {
+  return (
+    candidate !== null &&
+    typeof candidate === 'object' &&
+    typeof (candidate as { readonly registerCapability?: unknown }).registerCapability ===
+      'function'
+  )
+}
+
+function* registerToolCapabilitiesGenerator(
+  registrar: PermissionsCapabilityRegistrar,
+  specs: readonly PermissionsCapabilitySpec[],
+): Generator<Disposable, void, void> {
+  for (const spec of specs) {
+    yield registrar.registerCapability(spec)
+  }
+}
+
+function applyPermissionsCapabilitiesAddon(
+  permCtx: Context,
+  specs: readonly PermissionsCapabilitySpec[],
+): void {
+  const candidate: unknown = permCtx.get(PERMISSIONS_SERVICE_KEY, true)
+  if (!isPermissionsCapabilityRegistrar(candidate)) return
+  orderedEffect(
+    permCtx,
+    () => registerToolCapabilitiesGenerator(candidate, specs),
+    TOOLS_CORE_CAPABILITIES_EFFECT_LABEL,
+  )
+}
+
+function createPermissionsCapabilitiesAddon(
+  specs: readonly PermissionsCapabilitySpec[],
+): PluginDefinition {
+  return definePlugin({
+    name: TOOLS_CORE_PERMISSIONS_ADDON_NAME,
+    inject: [PERMISSIONS_SERVICE_KEY] as const,
+    apply(permCtx: Context): void {
+      applyPermissionsCapabilitiesAddon(permCtx, specs)
+    },
+  })
+}
+
+const MEMORY_TOOL_CAPABILITY_SPECS: readonly PermissionsCapabilitySpec[] = Object.freeze([
+  MEMORY_RECALL_CAPABILITY_SPEC,
+  MEMORY_SAVE_CAPABILITY_SPEC,
+])
+
+function registerMemoryToolsOnContext(
+  ownerCtx: Context,
+  config: ToolsCoreConfig,
+  memoryService: MemoryToolServiceFacade,
+  runtimeOptions?: ToolsCoreRuntimeOptions,
+): Disposable {
+  const resolveSessionScope =
+    runtimeOptions?.resolveSessionScope ?? createAgentSessionScopeResolver(ownerCtx.agent)
+  const disposeRecall = ownerCtx.agent.registerTool(
+    createMemoryRecallTool({
+      memoryService,
+      resolveSessionScope,
+      defaultMaxItems: config.memory.defaultMaxItems,
+      defaultMaxTokens: config.memory.defaultMaxTokens,
+    }),
+  )
+  const disposeSave = ownerCtx.agent.registerTool(
+    createMemorySaveTool({ memoryService, resolveSessionScope }),
+  )
+  return () => {
+    disposeSave()
+    disposeRecall()
+  }
+}
+
+function registerOptionalMemoryTools(
+  ctx: Context,
+  config: ToolsCoreConfig,
+  runtimeOptions?: ToolsCoreRuntimeOptions,
+): readonly PermissionsCapabilitySpec[] {
+  if (!config.memory.isEnabled) return []
+  const immediateMemory = runtimeOptions?.memoryService ?? readAgentMemoryFacade(ctx.agent)
+  if (immediateMemory !== null) {
+    registerMemoryToolsOnContext(ctx, config, immediateMemory, runtimeOptions)
+    return MEMORY_TOOL_CAPABILITY_SPECS
+  }
+
+  // Defer memory tool registration until optional `@elysia-ai/plugin-memory` mounts `ctx.memory`.
+  ctx.plugin(
+    definePlugin({
+      name: 'tools-core:memory-addon',
+      inject: ['agent', 'memory'] as const,
+      apply(subCtx: Context): void {
+        const attached = readAgentMemoryFacade(subCtx.agent)
+        if (attached === null) return
+        // Register through parent `tools-core` context so ToolRegistry's reserved `core.*` check
+        // preserves Red Line 5, while binding disposal to `subCtx.effect` for plugin-memory unloads.
+        subCtx.effect(
+          () => registerMemoryToolsOnContext(ctx, config, attached, runtimeOptions),
+          'tools-core:memory-tools',
+        )
+        subCtx.plugin(createPermissionsCapabilitiesAddon(MEMORY_TOOL_CAPABILITY_SPECS))
+      },
+    }),
+  )
+  return []
+}
+
+function registerOptionalSpillTool(
+  ctx: Context,
+  config: ToolsCoreConfig,
+  runtimeOptions?: ToolsCoreRuntimeOptions,
+): readonly PermissionsCapabilitySpec[] {
+  if (!config.spillRead.isEnabled) return []
+  const spillStore = runtimeOptions?.spillStore ?? readAgentSpillFacade(ctx.agent)
+  if (spillStore === null) return []
+
+  ctx.agent.registerTool(
+    createSpillReadTool({
+      spillStore,
+      defaultMaxBytes: config.spillRead.defaultMaxBytes,
+      maxBytesLimit: config.spillRead.maxBytesLimit,
+    }),
+  )
+  return [SPILL_READ_CAPABILITY_SPEC]
+}
+
+function registerCoreTools(
+  ctx: Context,
+  config: ToolsCoreConfig,
+  runtimeOptions?: ToolsCoreRuntimeOptions,
+): readonly PermissionsCapabilitySpec[] {
+  const capabilitySpecs: PermissionsCapabilitySpec[] = [GET_TIME_CAPABILITY_SPEC]
+  ctx.agent.registerTool(
+    createGetTimeTool({
+      defaultTimeZone: config.defaultTimeZone,
+      now: runtimeOptions?.now,
+    }),
+  )
+
+  if (config.webFetch.isEnabled) {
+    ctx.agent.registerTool(
+      createWebFetchTool({
+        maxBytes: config.webFetch.maxBytes,
+        maxChars: config.webFetch.maxChars,
+        timeoutMs: config.webFetch.timeoutMs,
+        maxRedirects: config.webFetch.maxRedirects,
+        userAgent: config.webFetch.userAgent,
+        fetchFn: runtimeOptions?.fetchFn,
+        dnsLookup: runtimeOptions?.dnsLookup,
+        createBoundaryNonce: runtimeOptions?.createBoundaryNonce,
+      }),
+    )
+    capabilitySpecs.push(WEB_FETCH_CAPABILITY_SPEC)
+  }
+
+  ctx.agent.registerTool(
+    createRuntimeStatusTool({
+      listTools: (filter) => ctx.agent.listTools(filter),
+      readProcessMetrics: runtimeOptions?.readProcessMetrics,
+    }),
+  )
+  capabilitySpecs.push(RUNTIME_STATUS_CAPABILITY_SPEC)
+
+  capabilitySpecs.push(
+    ...registerOptionalMemoryTools(ctx, config, runtimeOptions),
+    ...registerOptionalSpillTool(ctx, config, runtimeOptions),
+  )
+  if (config.exec.isEnabled) {
+    ctx.agent.registerTool(
+      createExecTool({
+        timeoutMs: config.exec.timeoutMs,
+        maxOutputBytes: config.exec.maxOutputBytes,
+      }),
+    )
+    capabilitySpecs.push(EXEC_CAPABILITY_SPEC)
+  }
+  return Object.freeze(capabilitySpecs)
+}
+
+/**
+ * Build the `@elysia-ai/tools-core` Cordis plugin definition declaring `inject: ['agent']`
+ * and registering `core.get_time`, `core.web_fetch`, `core.runtime_status`, plus
+ * `core.memory_recall`, `core.memory_save`, and `core.spill_read` when backed by `ctx.agent`
+ * (automatically scoped to the plugin's `ctx.effect` lifecycle).
+ *
+ * When the optional `permissions` service is active (mounted before, after, or remounted),
+ * an isolated child plugin registers every enabled tool's capability point at `member` tier
+ * and automatically unregisters all capabilities on plugin or service disposal.
+ *
+ * @param runtimeOptions - Optional injectable clock, DNS, fetch, metrics, memory, and spill hooks.
+ * @returns Strongly typed {@link PluginDefinition} for `@elysia-ai/tools-core`.
+ */
+export function createToolsCorePlugin(
+  runtimeOptions?: ToolsCoreRuntimeOptions,
+): PluginDefinition<ToolsCoreConfig> {
+  return definePlugin({
+    name: TOOLS_CORE_PLUGIN_NAME,
+    inject: ['agent'] as const,
+    Config: ToolsCoreConfigSchema,
+
+    apply(ctx: Context, config: ToolsCoreConfig): void {
+      const capabilitySpecs = registerCoreTools(ctx, config, runtimeOptions)
+      ctx.plugin(createPermissionsCapabilitiesAddon(capabilitySpecs))
+    },
+  })
+}
+
+/** Default production `@elysia-ai/tools-core` plugin instance. */
+export const toolsCorePlugin: PluginDefinition<ToolsCoreConfig> = createToolsCorePlugin()
+
+export default toolsCorePlugin
+
+export {
+  createExecTool,
+  DEFAULT_EXEC_MAX_OUTPUT_BYTES,
+  DEFAULT_EXEC_TIMEOUT_MS,
+  EXEC_CAPABILITY,
+  EXEC_TOOL_NAME,
+  type ExecToolInput,
+  ExecToolInputSchema,
+  type ExecToolOptions,
+  MAX_EXEC_MAX_OUTPUT_BYTES,
+  MAX_EXEC_TIMEOUT_MS,
+  MIN_EXEC_MAX_OUTPUT_BYTES,
+  MIN_EXEC_TIMEOUT_MS,
+} from './exec.ts'
+export {
+  createMemoryRecallTool,
+  createMemorySaveTool,
+  MAX_MEMORY_RECALL_ITEMS,
+  MAX_MEMORY_RECALL_TOKENS,
+  MEMORY_RECALL_CAPABILITY,
+  MEMORY_RECALL_TOOL_NAME,
+  MEMORY_SAVE_CAPABILITY,
+  MEMORY_SAVE_TOOL_NAME,
+  type MemoryRecallInput,
+  MemoryRecallInputSchema,
+  type MemoryRecallToolOptions,
+  type MemoryRecallToolOutput,
+  type MemorySaveInput,
+  MemorySaveInputSchema,
+  type MemorySaveToolOptions,
+  type MemorySessionScopeResolver,
+  type MemoryToolServiceFacade,
+  type MemoryToolSessionScope,
+  MIN_MEMORY_RECALL_ITEMS,
+  MIN_MEMORY_RECALL_TOKENS,
+  ToolMemoryNamespace,
+} from './memory.ts'
+export {
+  createSpillReadTool,
+  SPILL_READ_CAPABILITY,
+  SPILL_READ_TOOL_NAME,
+  type SpillReadInput,
+  SpillReadInputSchema,
+  type SpillReadStoreFacade,
+  type SpillReadToolOptions,
+} from './spill-read.ts'
+export {
+  buildRuntimeStatusSnapshot,
+  createRuntimeStatusTool,
+  RUNTIME_STATUS_CAPABILITY,
+  RUNTIME_STATUS_TOOL_NAME,
+  type RuntimeMemorySummaryMib,
+  type RuntimeProcessMetrics,
+  type RuntimeStatusInput,
+  RuntimeStatusInputSchema,
+  type RuntimeStatusSnapshot,
+  type RuntimeStatusToolOptions,
+  readDefaultProcessMetrics,
+} from './status.ts'
+export {
+  createGetTimeTool,
+  type FormattedTimeSnapshot,
+  formatTimeSnapshot,
+  GET_TIME_CAPABILITY,
+  GET_TIME_TOOL_NAME,
+  type GetTimeInput,
+  GetTimeInputSchema,
+  type GetTimeToolOptions,
+  isValidTimeZone,
+  MAX_TIMEZONE_LENGTH,
+} from './time.ts'
+export {
+  createWebFetchTool,
+  DEFAULT_WEB_FETCH_MAX_BYTES,
+  DEFAULT_WEB_FETCH_MAX_CHARS,
+  DEFAULT_WEB_FETCH_MAX_REDIRECTS,
+  DEFAULT_WEB_FETCH_TIMEOUT_MS,
+  type DnsLookupFn,
+  isBlockedHostname,
+  isPrivateOrReservedIp,
+  MAX_FETCH_TIMEOUT_MS,
+  MAX_REDIRECT_HOPS_LIMIT,
+  MAX_RESPONSE_BYTES_LIMIT,
+  MAX_SUMMARY_CHARS_LIMIT,
+  MAX_USER_AGENT_LENGTH,
+  MIN_FETCH_TIMEOUT_MS,
+  MIN_REDIRECT_HOPS,
+  MIN_RESPONSE_BYTES,
+  MIN_SUMMARY_CHARS,
+  type ResolvedAddress,
+  type TargetValidationResult,
+  type UntrustedWebContentParams,
+  validateFetchTargetUrl,
+  WEB_FETCH_CAPABILITY,
+  WEB_FETCH_TOOL_NAME,
+  WebFetchErrorCode,
+  type WebFetchFn,
+  type WebFetchInput,
+  WebFetchInputSchema,
+  type WebFetchToolOptions,
+  wrapUntrustedWebContent,
+} from './web-fetch.ts'

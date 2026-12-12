@@ -1,0 +1,23 @@
+{
+  "name": "@elysia-ai/starter",
+  "version": "0.1.0",
+  "description": "Elysia-AI zero-code starter deployment template",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.9.0"
+  },
+  "scripts": {
+    "start": "elysia start",
+    "init": "elysia init",
+    "validate": "elysia config validate"
+  },
+  "dependencies": {
+    "@elysia-ai/adapter-onebot": "file:../../plugins/adapter-onebot",
+    "@elysia-ai/cli": "file:../../../Elysia-AI/apps/cli",
+    "@elysia-ai/llm-anthropic": "file:../../plugins/llm-anthropic",
+    "@elysia-ai/llm-openai": "file:../../plugins/llm-openai",
+    "@elysia-ai/tools-core": "file:../../plugins/tools-core"
+  },
+  "license": "MIT"
+}

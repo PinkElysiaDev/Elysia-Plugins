@@ -1,0 +1,20 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true
+  },
+  "include": ["vitest.config.ts", "playwright.config.ts", "tests/**/*.ts"],
+  "references": [
+    { "path": "./plugins/plugin-memory" },
+    { "path": "./plugins/plugin-mcp" },
+    { "path": "./plugins/plugin-tts" },
+    { "path": "./plugins/tools-core" },
+    { "path": "./plugins/adapter-onebot" },
+    { "path": "./plugins/adapter-telegram" },
+    { "path": "./plugins/adapter-discord" },
+    { "path": "./plugins/adapter-lark" },
+    { "path": "./plugins/adapter-satori" },
+    { "path": "./plugins/llm-anthropic" },
+    { "path": "./plugins/llm-openai" }
+  ]
+}

@@ -1,0 +1,48 @@
+{
+  "name": "@elysia-ai/tools-core",
+  "version": "0.1.0",
+  "description": "Elysia-AI official built-in safe core tools plugin",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=24.9.0"
+  },
+  "scripts": {
+    "build": "tsdown src/index.ts --dts --format esm --clean",
+    "typecheck": "tsc --noEmit"
+  },
+  "tsdown": {
+    "fixedExtension": false
+  },
+  "elysia": {
+    "manifestVersion": 1,
+    "kind": "plugin",
+    "displayName": "核心基础安全工具集",
+    "description": "提供时区时间查询、防 SSRF 网页摘要抓取与运行状态只读工具",
+    "category": "utility",
+    "minEngineVersion": ">=0.1.0",
+    "services": {
+      "inject": [
+        "agent"
+      ],
+      "optional": [
+        "permissions"
+      ]
+    }
+  },
+  "dependencies": {
+    "@elysia-ai/agent": "file:../../../Elysia-AI/packages/agent",
+    "@elysia-ai/kernel": "file:../../../Elysia-AI/packages/kernel",
+    "zod": "^4.6.7"
+  },
+  "license": "MIT"
+}

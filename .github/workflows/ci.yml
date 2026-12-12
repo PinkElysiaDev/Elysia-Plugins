@@ -1,0 +1,191 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+jobs:
+  gates-ts:
+    name: TS Gates & Coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout Elysia-Plugins
+        uses: actions/checkout@v4
+        with:
+          path: Elysia-Plugins
+
+      - name: Checkout sibling Elysia-AI core
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/Elysia-AI
+          path: Elysia-AI
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: pnpm
+          cache-dependency-path: Elysia-Plugins/pnpm-lock.yaml
+
+      - name: Install and build sibling Elysia-AI core
+        working-directory: Elysia-AI
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run build
+          pnpm run build:capabilities-manifest
+
+      - name: Install Elysia-Plugins dependencies
+        working-directory: Elysia-Plugins
+        run: pnpm install --frozen-lockfile
+
+      - name: Build all plugins
+        working-directory: Elysia-Plugins
+        run: pnpm run build
+
+      - name: Typecheck
+        working-directory: Elysia-Plugins
+        run: pnpm run typecheck
+
+      - name: Lint and format
+        working-directory: Elysia-Plugins
+        run: pnpm run lint
+
+      - name: Check architecture boundaries and capabilities
+        working-directory: Elysia-Plugins
+        run: pnpm run check:deps
+
+      - name: Verify package exports
+        working-directory: Elysia-Plugins
+        run: pnpm run test:smoke
+
+      - name: Run unit and integration suite with coverage
+        working-directory: Elysia-Plugins
+        run: pnpm run test:ci
+
+  postgres-contract:
+    name: Live PostgreSQL 16 Plugin Contract
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: elysia
+          POSTGRES_PASSWORD: elysia_test
+          POSTGRES_DB: elysia_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U elysia -d elysia_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - name: Checkout Elysia-Plugins
+        uses: actions/checkout@v4
+        with:
+          path: Elysia-Plugins
+
+      - name: Checkout sibling Elysia-AI core
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/Elysia-AI
+          path: Elysia-AI
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: pnpm
+          cache-dependency-path: Elysia-Plugins/pnpm-lock.yaml
+
+      - name: Install and build sibling Elysia-AI core
+        working-directory: Elysia-AI
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run build
+
+      - name: Install and build Elysia-Plugins
+        working-directory: Elysia-Plugins
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run build
+
+      - name: Run live PostgreSQL 16 general-plugin contract suite (0 skipped)
+        working-directory: Elysia-Plugins
+        env:
+          ELYSIA_TEST_PG_URL: postgres://elysia:elysia_test@127.0.0.1:5432/elysia_test
+        run: |
+          REPORT_PATH="${RUNNER_TEMP}/pg-contract-plugins-report.json"
+          pnpm run test:pg -- --reporter=verbose --reporter=json --outputFile="${REPORT_PATH}"
+          node --input-type=module -e "
+            import fs from 'node:fs'
+            const report = JSON.parse(fs.readFileSync(process.argv[1], 'utf8'))
+            if (report.numPendingTests !== 0 || report.numFailedTests !== 0 || report.numPassedTests < 3) {
+              console.error('Live PostgreSQL contract must execute all tests with 0 skipped:', report)
+              process.exit(1)
+            }
+          " "${REPORT_PATH}"
+
+  e2e-memory:
+    name: MemoryPage Playwright E2E
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout Elysia-Plugins
+        uses: actions/checkout@v4
+        with:
+          path: Elysia-Plugins
+
+      - name: Checkout sibling Elysia-AI core
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/Elysia-AI
+          path: Elysia-AI
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: pnpm
+          cache-dependency-path: Elysia-Plugins/pnpm-lock.yaml
+
+      - name: Install and build sibling Elysia-AI core
+        working-directory: Elysia-AI
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run build
+
+      - name: Install and build Elysia-Plugins
+        working-directory: Elysia-Plugins
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run build
+
+      - name: Install Playwright Chromium
+        working-directory: Elysia-Plugins
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Run MemoryPage Playwright E2E
+        working-directory: Elysia-Plugins
+        run: pnpm run test:e2e

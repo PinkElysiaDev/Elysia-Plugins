@@ -1,0 +1,406 @@
+/**
+ * Synchronous Zod v4 configuration schema, static capability baseline, dynamic
+ * `ctx.config.getSecret()` resolution, and zero-leak Bot Token redaction helpers
+ * for `@elysia-ai/adapter-telegram`.
+ */
+
+import {
+  ConfigErrorCode,
+  type ConfigService,
+  ElysiaError,
+  ErrorDomain,
+  parseExactSecretReference,
+} from '@elysia-ai/kernel'
+import { type BotCapabilities, redactUrlCredentials } from '@elysia-ai/protocol'
+import { z } from 'zod'
+import type { SecretLookupFn } from './types.ts'
+
+const KIBIBYTE = 1_024
+const MEBIBYTE = KIBIBYTE * KIBIBYTE
+const MIN_PORT = 0
+const MAX_PORT = 65_535
+const MIN_REQUEST_TIMEOUT_MS = 500
+const MIN_POLLING_TIMEOUT_SEC = 0
+const MAX_POLLING_TIMEOUT_SEC = 60
+const MIN_POLLING_LIMIT = 1
+const MAX_POLLING_LIMIT = 100
+const MIN_BACKOFF_MS = 10
+const MIN_BACKOFF_MAX_MS = 100
+const MIN_RETRY_AFTER_CAP_MS = 100
+const MAX_CONFIGURED_RETRIES = 10
+const MIN_WEBHOOK_BODY_BYTES = KIBIBYTE
+const MAX_ERROR_SANITIZE_DEPTH = 5
+const HTTP_STATUS_INTERNAL_ERROR = 500
+const ALLOWED_HTTP_PROTOCOLS: readonly string[] = Object.freeze(['http:', 'https:'])
+const TELEGRAM_BOT_PATH_TOKEN_PATTERN = /(\/(?:file\/)?bot)([^/?#\s]+)/gi
+const TELEGRAM_REDACTED_MARKER = '***'
+
+/** Canonical platform identifier registered with `ctx.protocol`. */
+export const TELEGRAM_PLATFORM = 'telegram' as const
+
+/** Default Telegram Bot API base URL. */
+export const DEFAULT_TELEGRAM_API_BASE_URL = 'https://api.telegram.org'
+
+/** Default HTTP request timeout in milliseconds (`15s`). */
+export const DEFAULT_REQUEST_TIMEOUT_MS = 15_000
+
+/** Default grace period before sending an empty fallback `answerCallbackQuery` (`2500ms`). */
+export const DEFAULT_CALLBACK_ANSWER_FALLBACK_DELAY_MS = 2_500
+
+/** Default minimum interval between streaming `editMessageText` calls (`900ms`, within `413` 800-1000ms). */
+export const TELEGRAM_MIN_EDIT_INTERVAL_MS = 900
+
+/** Hard Telegram text character limit per `sendMessage` / `editMessageText` (`4096`). */
+export const TELEGRAM_MAX_TEXT_LENGTH = 4_096
+
+/** Recommended safe chunk length for streaming projection (`3200`, aligned with `413` §4.4). */
+export const TELEGRAM_SAFE_CHUNK_LENGTH = 3_200
+
+/** Hard Telegram caption character limit for photo/audio/video/document sends (`1024`). */
+export const TELEGRAM_MAX_CAPTION_LENGTH = 1_024
+
+/** Recommended steady-state outbound rate per chat (`1 msg/s`, aligned with `413` §4.4). */
+export const TELEGRAM_RECOMMENDED_RATE_PER_SEC = 1
+
+/** Default automatic retry count when Telegram returns `429 retry_after`. */
+export const DEFAULT_MAX_RETRIES = 2
+
+/** Default maximum `retry_after` wait duration accepted for transparent auto-retry (`30s`). */
+export const DEFAULT_MAX_RETRY_AFTER_MS = 30_000
+
+/** Default long-polling timeout passed to Telegram `getUpdates` (`30s`). */
+export const DEFAULT_POLLING_TIMEOUT_SEC = 30
+
+/** Default maximum updates requested per `getUpdates` call (`100`). */
+export const DEFAULT_POLLING_LIMIT = 100
+
+/** Default exponential backoff base delay after polling failures (`1s`). */
+export const DEFAULT_POLLING_BACKOFF_BASE_MS = 1_000
+
+/** Default exponential backoff maximum delay after polling failures (`30s`). */
+export const DEFAULT_POLLING_BACKOFF_MAX_MS = 30_000
+
+/** Default Telegram `allowed_updates` subscribed in polling/webhook modes. */
+export const DEFAULT_ALLOWED_UPDATES: readonly string[] = Object.freeze([
+  'message',
+  'edited_message',
+  'callback_query',
+])
+
+/** Default bind host for standalone Telegram webhook HTTP servers. */
+export const DEFAULT_WEBHOOK_HOST = '127.0.0.1'
+
+/** Default bind port for standalone Telegram webhook HTTP servers. */
+export const DEFAULT_WEBHOOK_PORT = 8_443
+
+/** Default HTTP route path for Telegram webhook POST callbacks. */
+export const DEFAULT_WEBHOOK_PATH = '/telegram/webhook'
+
+/** Default maximum accepted webhook request body byte length (`1 MiB`). */
+export const DEFAULT_WEBHOOK_MAX_BYTES = MEBIBYTE
+
+/**
+ * Supported Telegram Bot API ingress modes (`as const` union replacing TS `enum`).
+ */
+export const TelegramMode = {
+  POLLING: 'polling',
+  WEBHOOK: 'webhook',
+} as const
+
+/** Union of all valid {@link TelegramMode} string literals. */
+export type TelegramMode = (typeof TelegramMode)[keyof typeof TelegramMode]
+
+/**
+ * Authoritative static capability baseline for Telegram bots (aligned with `413` §4.4).
+ */
+export const TELEGRAM_CAPABILITIES: BotCapabilities = Object.freeze({
+  streamingEdit: true,
+  minEditIntervalMs: TELEGRAM_MIN_EDIT_INTERVAL_MS,
+  nativeQuote: true,
+  nativeThread: true,
+  nativeButtons: true,
+  nativeMarkdown: true,
+  maxTextLength: TELEGRAM_MAX_TEXT_LENGTH,
+  safeChunkLength: TELEGRAM_SAFE_CHUNK_LENGTH,
+  recommendedRatePerSec: TELEGRAM_RECOMMENDED_RATE_PER_SEC,
+})
+
+function hasAllowedHttpProtocol(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl)
+    return ALLOWED_HTTP_PROTOCOLS.includes(parsed.protocol)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Zod v4 schema for Telegram `getUpdates` long-polling settings.
+ */
+export const TelegramPollingConfigSchema = z.object({
+  timeoutSec: z
+    .number()
+    .int()
+    .min(MIN_POLLING_TIMEOUT_SEC)
+    .max(MAX_POLLING_TIMEOUT_SEC)
+    .default(DEFAULT_POLLING_TIMEOUT_SEC),
+  limit: z
+    .number()
+    .int()
+    .min(MIN_POLLING_LIMIT)
+    .max(MAX_POLLING_LIMIT)
+    .default(DEFAULT_POLLING_LIMIT),
+  allowedUpdates: z.array(z.string().min(1)).default([...DEFAULT_ALLOWED_UPDATES]),
+  backoffBaseMs: z.number().int().min(MIN_BACKOFF_MS).default(DEFAULT_POLLING_BACKOFF_BASE_MS),
+  backoffMaxMs: z.number().int().min(MIN_BACKOFF_MAX_MS).default(DEFAULT_POLLING_BACKOFF_MAX_MS),
+  shouldDropPendingUpdates: z.boolean().default(false),
+})
+
+/**
+ * Zod v4 schema for Telegram Webhook HTTP listener and `secret_token` authentication settings.
+ */
+export const TelegramWebhookConfigSchema = z.object({
+  host: z.string().min(1).default(DEFAULT_WEBHOOK_HOST),
+  port: z.number().int().min(MIN_PORT).max(MAX_PORT).default(DEFAULT_WEBHOOK_PORT),
+  path: z.string().min(1).default(DEFAULT_WEBHOOK_PATH),
+  secretToken: z.string().min(1).optional().meta({ secret: true }),
+  secretTokenSecretKey: z.string().min(1).optional(),
+  publicUrl: z.url().optional(),
+  shouldRegisterWebhook: z.boolean().default(false),
+  maxBodyBytes: z.number().int().min(MIN_WEBHOOK_BODY_BYTES).default(DEFAULT_WEBHOOK_MAX_BYTES),
+  mountOnWebui: z.boolean().default(false),
+})
+
+/**
+ * Complete synchronous Zod v4 configuration schema for `@elysia-ai/adapter-telegram`.
+ *
+ * Uses `.prefault({})` on nested config objects per Zod v4 rules and marks secret
+ * fields with `.meta({ secret: true })`.
+ */
+export const TelegramConfigSchema = z
+  .object({
+    mode: z.enum([TelegramMode.POLLING, TelegramMode.WEBHOOK]).default(TelegramMode.POLLING),
+    botToken: z.string().min(1).optional().meta({ secret: true }),
+    botTokenSecretKey: z.string().min(1).optional(),
+    apiBaseUrl: z.url().default(DEFAULT_TELEGRAM_API_BASE_URL),
+    selfId: z.string().min(1).optional(),
+    requestTimeoutMs: z
+      .number()
+      .int()
+      .min(MIN_REQUEST_TIMEOUT_MS)
+      .default(DEFAULT_REQUEST_TIMEOUT_MS),
+    streamingEditMinIntervalMs: z.number().int().min(0).default(TELEGRAM_MIN_EDIT_INTERVAL_MS),
+    callbackAnswerFallbackDelayMs: z
+      .number()
+      .int()
+      .min(0)
+      .default(DEFAULT_CALLBACK_ANSWER_FALLBACK_DELAY_MS),
+    maxRetries: z.number().int().min(0).max(MAX_CONFIGURED_RETRIES).default(DEFAULT_MAX_RETRIES),
+    maxRetryAfterMs: z
+      .number()
+      .int()
+      .min(MIN_RETRY_AFTER_CAP_MS)
+      .default(DEFAULT_MAX_RETRY_AFTER_MS),
+    polling: TelegramPollingConfigSchema.prefault({}),
+    webhook: TelegramWebhookConfigSchema.prefault({}),
+  })
+  .superRefine((value, issueCtx) => {
+    if (value.botToken === undefined && value.botTokenSecretKey === undefined) {
+      issueCtx.addIssue({
+        code: 'custom',
+        path: ['botToken'],
+        message: 'Telegram adapter requires either botToken or botTokenSecretKey',
+      })
+    }
+    if (!hasAllowedHttpProtocol(value.apiBaseUrl)) {
+      issueCtx.addIssue({
+        code: 'custom',
+        path: ['apiBaseUrl'],
+        message: 'Telegram apiBaseUrl must use http:// or https://',
+      })
+    }
+    if (
+      value.mode === TelegramMode.WEBHOOK &&
+      value.webhook.secretToken === undefined &&
+      value.webhook.secretTokenSecretKey === undefined
+    ) {
+      issueCtx.addIssue({
+        code: 'custom',
+        path: ['webhook', 'secretToken'],
+        message:
+          'Telegram webhook mode requires webhook.secretToken or webhook.secretTokenSecretKey',
+      })
+    }
+    if (value.webhook.publicUrl !== undefined && !hasAllowedHttpProtocol(value.webhook.publicUrl)) {
+      issueCtx.addIssue({
+        code: 'custom',
+        path: ['webhook', 'publicUrl'],
+        message: 'Telegram webhook.publicUrl must use http:// or https://',
+      })
+    }
+  })
+
+/** Resolved Telegram polling configuration type. */
+export type TelegramPollingConfig = z.infer<typeof TelegramPollingConfigSchema>
+
+/** Resolved Telegram webhook configuration type. */
+export type TelegramWebhookConfig = z.infer<typeof TelegramWebhookConfigSchema>
+
+/** Resolved validated configuration type for `@elysia-ai/adapter-telegram`. */
+export type TelegramConfig = z.infer<typeof TelegramConfigSchema>
+
+/** Raw input configuration accepted by {@link TelegramConfigSchema}. */
+export type TelegramConfigInput = z.input<typeof TelegramConfigSchema>
+
+function createMissingSecretError(message: string): ElysiaError {
+  return new ElysiaError({
+    code: ConfigErrorCode.SECRET_NOT_FOUND,
+    domain: ErrorDomain.CONFIG,
+    message,
+    httpStatus: HTTP_STATUS_INTERNAL_ERROR,
+    retryable: false,
+  })
+}
+
+function resolveManagedSecretValue(
+  rawValue: string | undefined,
+  secretKey: string | undefined,
+  label: string,
+  getSecret?: SecretLookupFn,
+): string {
+  if (secretKey !== undefined) {
+    const resolved = getSecret?.(secretKey)?.trim()
+    if (resolved !== undefined && resolved.length > 0) return resolved
+    throw createMissingSecretError(`Secret "${secretKey}" for Telegram ${label} is not available`)
+  }
+  if (rawValue === undefined) {
+    throw createMissingSecretError(`Telegram ${label} is not configured`)
+  }
+  const ref = parseExactSecretReference(rawValue)
+  if (ref === undefined) {
+    const literal = rawValue.trim()
+    if (literal.length > 0) return literal
+    throw createMissingSecretError(`Telegram ${label} must not be blank`)
+  }
+  const resolved = (ref.source === 'secret' ? getSecret?.(ref.key) : process.env[ref.key])?.trim()
+  if (resolved !== undefined && resolved.length > 0) return resolved
+  throw createMissingSecretError(
+    `Referenced ${ref.source} "${ref.key}" for Telegram ${label} is not configured`,
+  )
+}
+
+/**
+ * Dynamically resolve the active Telegram Bot Token per request without caching plaintext tokens.
+ *
+ * @param config - Validated {@link TelegramConfig}.
+ * @param getSecret - Optional dynamic secret lookup backed by `ctx.config.getSecret()`.
+ * @returns Non-empty Telegram Bot Token string.
+ * @throws {ElysiaError} With `CONFIG_SECRET_NOT_FOUND` (500) if the secret cannot be resolved.
+ */
+export function resolveTelegramBotToken(
+  config: TelegramConfig,
+  getSecret?: SecretLookupFn,
+): string {
+  return resolveManagedSecretValue(config.botToken, config.botTokenSecretKey, 'botToken', getSecret)
+}
+
+/**
+ * Dynamically resolve the active Telegram Webhook `secret_token` for request authentication.
+ *
+ * @param config - Validated {@link TelegramConfig}.
+ * @param getSecret - Optional dynamic secret lookup backed by `ctx.config.getSecret()`.
+ * @returns Non-empty webhook secret token string.
+ * @throws {ElysiaError} With `CONFIG_SECRET_NOT_FOUND` (500) if the secret cannot be resolved.
+ */
+export function resolveTelegramWebhookSecret(
+  config: TelegramConfig,
+  getSecret?: SecretLookupFn,
+): string {
+  return resolveManagedSecretValue(
+    config.webhook.secretToken,
+    config.webhook.secretTokenSecretKey,
+    'webhook.secretToken',
+    getSecret,
+  )
+}
+
+/**
+ * Create a dynamic {@link SecretLookupFn} backed by `ctx.config.getSecret()`.
+ *
+ * @param configService - Active `ConfigService` instance.
+ * @returns Dynamic lookup function.
+ */
+export function createConfigSecretLookup(
+  configService: Pick<ConfigService, 'getSecret'>,
+): SecretLookupFn {
+  return (secretKey: string) => configService.getSecret(secretKey)
+}
+
+/**
+ * Redact Telegram `/bot<token>/` path segments, `/file/bot<token>/` path segments,
+ * embedded URL credentials, and sensitive query parameters from a URL string.
+ *
+ * @param rawUrl - Candidate Telegram API URL.
+ * @returns Sanitized URL safe for logs and error diagnostics.
+ */
+export function redactTelegramUrl(rawUrl: string): string {
+  const pathRedacted = rawUrl.replace(
+    TELEGRAM_BOT_PATH_TOKEN_PATTERN,
+    `$1${TELEGRAM_REDACTED_MARKER}`,
+  )
+  return redactUrlCredentials(pathRedacted)
+}
+
+/**
+ * Scrub Telegram `/bot<token>` URL segments and any known secret strings (raw and URL-encoded)
+ * from arbitrary diagnostic text or error stack traces.
+ *
+ * @param text - Raw message or stack string.
+ * @param knownSecrets - Active secret strings to scrub defensively.
+ * @returns Sanitized text guaranteed free of known Bot Tokens.
+ */
+export function redactTelegramText(text: string, knownSecrets: readonly string[] = []): string {
+  let sanitized = text.replace(TELEGRAM_BOT_PATH_TOKEN_PATTERN, `$1${TELEGRAM_REDACTED_MARKER}`)
+  for (const secret of knownSecrets) {
+    if (secret.length === 0) continue
+    sanitized = sanitized.replaceAll(secret, TELEGRAM_REDACTED_MARKER)
+    const encoded = encodeURIComponent(secret)
+    if (encoded !== secret) {
+      sanitized = sanitized.replaceAll(encoded, TELEGRAM_REDACTED_MARKER)
+    }
+  }
+  return sanitized
+}
+
+/**
+ * Clone an arbitrary thrown error and its `cause` chain with all Telegram Bot Token
+ * occurrences scrubbed from `message` and `stack` so downstream logs never leak tokens.
+ *
+ * @param error - Raw caught error value.
+ * @param knownSecrets - Active secret values to redact alongside `/bot<token>` paths.
+ * @param depth - Internal recursion guard counter.
+ * @returns Sanitized {@link Error} instance safe to attach as an `ElysiaError` cause.
+ */
+export function sanitizeTelegramError(
+  error: unknown,
+  knownSecrets: readonly string[] = [],
+  depth = 0,
+): Error {
+  const rawMessage = error instanceof Error ? error.message : String(error)
+  const sanitizedMessage = redactTelegramText(rawMessage, knownSecrets)
+  const causeValue =
+    error instanceof Error && error.cause !== undefined && depth < MAX_ERROR_SANITIZE_DEPTH
+      ? sanitizeTelegramError(error.cause, knownSecrets, depth + 1)
+      : undefined
+  const sanitized = new Error(
+    sanitizedMessage,
+    causeValue !== undefined ? { cause: causeValue } : undefined,
+  )
+  if (error instanceof Error) {
+    sanitized.name = error.name
+    if (error.stack !== undefined) {
+      sanitized.stack = redactTelegramText(error.stack, knownSecrets)
+    }
+  }
+  return sanitized
+}

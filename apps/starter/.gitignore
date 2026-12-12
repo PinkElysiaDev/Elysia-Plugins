@@ -1,0 +1,13 @@
+# Runtime database, local auth state, secrets, and config backups
+data/
+logs/
+*.db
+*.db-wal
+*.db-shm
+
+# Environment overrides & local secrets
+.env
+.env.*
+
+# Dependencies
+node_modules/

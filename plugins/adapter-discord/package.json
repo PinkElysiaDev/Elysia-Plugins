@@ -1,0 +1,49 @@
+{
+  "name": "@elysia-ai/adapter-discord",
+  "version": "0.1.0",
+  "description": "Elysia-AI official Discord Gateway & REST adapter plugin (Gateway WS, Threads, ActionRow buttons, Embeds, streaming edit)",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=24.9.0"
+  },
+  "scripts": {
+    "build": "tsdown src/index.ts --dts --format esm --clean",
+    "typecheck": "tsc --noEmit"
+  },
+  "tsdown": {
+    "fixedExtension": false
+  },
+  "elysia": {
+    "manifestVersion": 1,
+    "kind": "adapter",
+    "displayName": "Discord 协议适配器",
+    "description": "Discord Gateway WebSocket 与 REST 适配器（支持 Thread、ActionRow 按钮、Embed 卡片与原位流式编辑）",
+    "category": "adapter",
+    "minEngineVersion": ">=0.1.0",
+    "services": {
+      "inject": [
+        "protocol"
+      ]
+    }
+  },
+  "dependencies": {
+    "@elysia-ai/kernel": "file:../../../Elysia-AI/packages/kernel",
+    "@elysia-ai/protocol": "file:../../../Elysia-AI/packages/protocol",
+    "ws": "^8.23.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.18.2"
+  },
+  "license": "MIT"
+}

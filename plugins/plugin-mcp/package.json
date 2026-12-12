@@ -1,0 +1,53 @@
+{
+  "name": "@elysia-ai/plugin-mcp",
+  "version": "0.1.0",
+  "description": "Elysia-AI official Model Context Protocol (MCP) client plugin (stdio, Streamable HTTP + GET SSE, generational atomic swap)",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=24.9.0"
+  },
+  "scripts": {
+    "build": "tsdown src/index.ts --dts --format esm --clean",
+    "typecheck": "tsc --noEmit"
+  },
+  "tsdown": {
+    "fixedExtension": false
+  },
+  "elysia": {
+    "manifestVersion": 1,
+    "kind": "service",
+    "displayName": "MCP 外部工具接入",
+    "description": "接入外部 stdio 与 Streamable HTTP MCP 服务器，提供代际原子切换、断线指数重连与动态能力位镜像",
+    "category": "agent",
+    "minEngineVersion": ">=0.1.0",
+    "services": {
+      "provide": [
+        "mcp"
+      ],
+      "inject": [
+        "agent"
+      ],
+      "optional": [
+        "permissions",
+        "webui",
+        "config"
+      ]
+    }
+  },
+  "dependencies": {
+    "@elysia-ai/agent": "file:../../../Elysia-AI/packages/agent",
+    "@elysia-ai/kernel": "file:../../../Elysia-AI/packages/kernel",
+    "zod": "^4.6.7"
+  },
+  "license": "MIT"
+}

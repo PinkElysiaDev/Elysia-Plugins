@@ -1,0 +1,6 @@
+packages:
+  - plugins/*
+  - apps/*
+
+ignoredBuiltDependencies:
+  - better-sqlite3

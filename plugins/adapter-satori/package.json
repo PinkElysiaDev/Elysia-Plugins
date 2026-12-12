@@ -1,0 +1,52 @@
+{
+  "name": "@elysia-ai/adapter-satori",
+  "version": "0.1.0",
+  "description": "Elysia-AI official Satori v1 bidirectional federation adapter plugin (Server + Client)",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=24.9.0"
+  },
+  "scripts": {
+    "build": "tsdown src/index.ts --dts --format esm --clean",
+    "typecheck": "tsc --noEmit"
+  },
+  "tsdown": {
+    "fixedExtension": false
+  },
+  "elysia": {
+    "manifestVersion": 1,
+    "kind": "adapter",
+    "displayName": "Satori v1 联邦适配器",
+    "description": "Satori v1 双向联邦协议适配器插件（支持 Server 对外暴露与 Client 接入外部 Satori 生态）",
+    "category": "adapter",
+    "minEngineVersion": ">=0.1.0",
+    "services": {
+      "inject": [
+        "protocol"
+      ],
+      "optional": [
+        "webui"
+      ]
+    }
+  },
+  "dependencies": {
+    "@elysia-ai/kernel": "file:../../../Elysia-AI/packages/kernel",
+    "@elysia-ai/protocol": "file:../../../Elysia-AI/packages/protocol",
+    "ws": "^8.23.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.18.2"
+  },
+  "license": "MIT"
+}
