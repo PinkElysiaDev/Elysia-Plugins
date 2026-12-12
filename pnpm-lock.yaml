@@ -12,19 +12,19 @@ importers:
         specifier: ^2.6.10
         version: 2.6.10
       '@elysia-ai/adapter-discord':
-        specifier: file:./plugins/adapter-discord
+        specifier: workspace:*
         version: link:plugins/adapter-discord
       '@elysia-ai/adapter-lark':
-        specifier: file:./plugins/adapter-lark
+        specifier: workspace:*
         version: link:plugins/adapter-lark
       '@elysia-ai/adapter-onebot':
-        specifier: file:./plugins/adapter-onebot
+        specifier: workspace:*
         version: link:plugins/adapter-onebot
       '@elysia-ai/adapter-satori':
-        specifier: file:./plugins/adapter-satori
+        specifier: workspace:*
         version: link:plugins/adapter-satori
       '@elysia-ai/adapter-telegram':
-        specifier: file:./plugins/adapter-telegram
+        specifier: workspace:*
         version: link:plugins/adapter-telegram
       '@elysia-ai/agent':
         specifier: file:../Elysia-AI/packages/agent
@@ -42,19 +42,19 @@ importers:
         specifier: file:../Elysia-AI/packages/kernel
         version: file:../Elysia-AI/packages/kernel
       '@elysia-ai/llm-anthropic':
-        specifier: file:./plugins/llm-anthropic
+        specifier: workspace:*
         version: link:plugins/llm-anthropic
       '@elysia-ai/llm-openai':
-        specifier: file:./plugins/llm-openai
+        specifier: workspace:*
         version: link:plugins/llm-openai
       '@elysia-ai/plugin-mcp':
-        specifier: file:./plugins/plugin-mcp
+        specifier: workspace:*
         version: link:plugins/plugin-mcp
       '@elysia-ai/plugin-memory':
-        specifier: file:./plugins/plugin-memory
+        specifier: workspace:*
         version: link:plugins/plugin-memory
       '@elysia-ai/plugin-tts':
-        specifier: file:./plugins/plugin-tts
+        specifier: workspace:*
         version: link:plugins/plugin-tts
       '@elysia-ai/protocol':
         specifier: file:../Elysia-AI/packages/protocol
@@ -66,7 +66,7 @@ importers:
         specifier: file:../Elysia-AI/packages/_test-utils
         version: file:../Elysia-AI/packages/_test-utils
       '@elysia-ai/tools-core':
-        specifier: file:./plugins/tools-core
+        specifier: workspace:*
         version: link:plugins/tools-core
       '@elysia-ai/webui':
         specifier: file:../Elysia-AI/packages/webui
