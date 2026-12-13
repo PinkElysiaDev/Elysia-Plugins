@@ -29,6 +29,8 @@ import {
   type Context,
   type Disposable,
   definePlugin,
+  ElysiaError,
+  ErrorDomain,
   type IdentityUsersMergedEvent,
   isPlainRecord,
   type PluginDefinition,
@@ -593,7 +595,15 @@ export class MemoryPluginService extends Service {
     event: IdentityUsersMergedEvent,
     logger: ReturnType<Context['logger']>,
   ): Promise<void> {
-    if (!this.isInitialized || event.mergedPairs.length === 0) return
+    if (event.mergedPairs.length === 0) return
+    if (!this.isInitialized) {
+      throw new ElysiaError({
+        code: 'MEMORY_NOT_INITIALIZED',
+        domain: ErrorDomain.AGENT,
+        message: 'MemoryPluginService is not initialized; cannot rebind merged user memories',
+        httpStatus: 503,
+      })
+    }
     const nowMs = this.now()
     let migratedMemories = 0
 
