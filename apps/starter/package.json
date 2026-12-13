@@ -19,5 +19,5 @@
     "@elysia-ai/llm-openai": "workspace:*",
     "@elysia-ai/tools-core": "workspace:*"
   },
-  "license": "MIT"
+  "license": "Apache-2.0"
 }
