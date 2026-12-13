@@ -55,12 +55,12 @@ flowchart LR
 ### 3.3 周期性 Dream 整合（`DreamConsolidator`）
 
 - 按 `dreamSweepIntervalMs`（默认 6 小时）周期扫描 `memory__entries`，执行同义条目合并、过时低置信度衰减清理与摘要压缩；
-- 支持通过 `ctx.memory.dream.runOnce()` 手动触发单次整合，供运维排查与测试验证。
+- 支持通过 `ctx.memory.dream.runDream()`（单命名空间或全量）及 `ctx.memory.dream.runForNamespace(coord)` 手动触发整合，供运维排查与测试验证。
 
 ### 3.4 跨平台身份合并重绑（`R4-N12` 幂等保障）
 
 - 当 `ctx.identity` 通过 `redeemBindCode()` 或 `migratePlatformDomain()` 将旧影子用户 `fromUserId` 合并到主用户 `toUserId` 时，本插件直接挂载 `ctx.identity.onUsersMerged(...)` 钩子，将 `memory__entries` 中 `(namespace_type = 'user', namespace_id = fromUserId)` 的记录迁移至 `toUserId`；
-- 若单次回调因瞬时数据库故障失败，失败详情会显式暴露于 `rebindFailures` 字段，运维可通过 `ctx.identity.rebindMergedUsers(fromUserId, toUserId)` 幂等重试，杜绝静默孤儿记忆。
+- 若单次回调因插件未初始化或瞬时数据库故障失败，异常会显式捕获并记录于 `rebindFailures` 及核心表 `scheduled_jobs`（`plugin_id = 'core:identity-rebind'`，跨重启保留），运维可通过 `ctx.identity.rebindMergedUsers({ mergedPairs: [{ fromUserId, toUserId, platformUid }] })`、`ctx.identity.retryPendingRebinds()`、CLI 命令 `elysia identity rebind-failures --retry` 或 WebUI Owner RPC `identity/retryRebindFailures` 幂等重试，杜绝静默孤儿记忆。
 
 ---
 

@@ -22,9 +22,9 @@
 | **npm 包与路径** | `@elysia-ai/plugin-tts`（`Elysia-Plugins/plugins/plugin-tts/`，L6） |
 | **对外服务键** | `ctx.tts`（`TtsService`） |
 | **强依赖（`inject`）** | `['db'] as const`（**无头优先**：不强依赖 `ctx.audio`，普通 Bot 零原生依赖即可运行 `synthesize()`） |
-| **可选软探测** | `ctx.get('audio', true)`（接入双总线 `voice` 播放队列）、`ctx.get('filters', true)`（执行 `speak()` / `synthesize()` 文本出站内容审查与秘钥脱敏）、`ctx.get('commands', true)`（`/朗读` **`admin`** 级管理指令）、`ctx.get('agent', true)`（注册 `tts.speak` **`member`** 级 AI 语音播报工具）、`ctx.get('webui', true)`（通道 CRUD、激活切换与试听 RPC） |
+| **可选软探测** | `ctx.get('audio', true)`（接入双总线 `voice` 播放队列）、`ctx.get('runtime', true)`（调用 `moderateOutboundText()` 执行 `speak()` / `synthesize()` 文本出站内容审查与密钥脱敏）、`ctx.get('commands', true)`（`/朗读` **`admin`** 级管理指令）、`ctx.get('agent', true)`（注册 `tts.speak` **`member`** 级 AI 语音播报工具）、`ctx.get('webui', true)`（通道 CRUD、激活切换与试听 RPC） |
 | **写入属主表（1 张）** | `tts__channels`（迁移 Scope：`plugin:tts`） |
-| **安全铁律** | `tts__channels` 中**严禁落盘明文 API Key**——所有鉴权 Header/字段只保存 `${secret:tts.<id>}` 引用，通道配置修改与试听限定 `owner` 权限；所有待朗读/合成文本必须经密钥脱敏与 `ctx.filters` 出站审查后方可进入上游合成驱动。 |
+| **安全铁律** | `tts__channels` 中**严禁落盘明文 API Key**——所有鉴权 Header/字段只保存 `${secret:tts.<id>}` 引用，通道配置修改与试听限定 `owner` 权限；所有待朗读/合成文本必须经密钥脱敏与 `ctx.runtime.moderateOutboundText()` 出站审查后方可进入上游合成驱动。 |
 
 ---
 
@@ -45,9 +45,9 @@
 
 ```mermaid
 flowchart LR
-  IN["输入文本 / 流式文本块\n(支持优先级与可打断标记)"] --> MOD["密钥脱敏 + ctx.filters 出站审查\n(命中 block 立即拦截)"]
+  IN["输入文本 / 流式文本块\n(支持优先级与可打断标记)"] --> MOD["密钥脱敏 + ctx.runtime 出站审查\n(命中 block 立即拦截)"]
   MOD --> CLEAN["文本净化\n剥离 Markdown/代码块/URL/颜文字\n按中英文标点切分为短句"]
-  CLEAN --> CACHE{"命中磁盘 LRU 缓存?\nSHA-256(channelId+rev+voice+text)"}
+  CLEAN --> CACHE{"命中磁盘 LRU 缓存?\nSHA-256(ver+channelId+rev+voice+fmt+speed+emotion+text)"}
   CACHE -->|"命中"| READY["直接产出本地音频文件路径"]
   CACHE -->|"未命中"| SYNTH["并发预合成池 (默认并发=2)\n按通道超时/重试策略请求合成\n落盘 data/cache/tts/"]
   SYNTH --> READY
@@ -57,7 +57,7 @@ flowchart LR
 ```
 
 - **在途去重与播放期缓存钉固（Pinning）**：相同缓存键的并发预合成请求自动复用同一在途 Promise（避免高并发重复请求上游计费）；句子落盘入队或播放期间自动通过 `TtsDiskCache.pin()` 钉固对应音频文件，禁止 LRU 淘汰正在排播的音频，播放结束或中止后立即解钉释放；
-- **房间级/标签级打断（Barge-in）**：传入 `interrupt: true`（可选附带 `ownerTag` / 房间标识）时，支持精准中止指定房间/标签或全局的在途预合成 `AbortController`、清空等待队列并调用 `ctx.audio.stop('voice')`，避免多房间场景互相误掐语音；
+- **即时打断（Barge-in）**：传入 `interrupt: true` 时，立即中止当前所有在途预合成 `AbortController`、清空等待播报队列并调用 `ctx.audio.stop('voice')`，随后优先播报新语段，避免旧语音滞后串台；
 - **单通道激活路由设计**：切换当前默认激活通道使用独立 RPC `tts/setActiveChannel`（传 `{ channelId: string | null }`，避免 REST 空路径段歧义），允许传入 `null` 临时静音停用全局 TTS。
 
 ### 3.3 严苛安全护栏（上游配置 CRUD 与出站净化）
@@ -65,7 +65,7 @@ flowchart LR
 1. **Owner-Only 上游写权限**：创建、更新、删除、切换通道的 WebUI RPC 严格声明 `access: 'owner'`；
 2. **反掩码密钥外泄校验**：若通道编辑请求携带了原密钥引用 `${secret:...}` 但修改了 `endpoint` 的 `origin`（协议 + 主机 + 端口），网关强制要求重新输入密钥引用或显式确认，防止攻击者篡改 URL 把原 Bearer Token 骗发到第三方服务器；
 3. **可选内网出站策略**：默认允许回环地址（`127.0.0.1` / `localhost`，方便本地 GPT-SoVITS / CosyVoice）与公网 HTTPS，禁止 `file://`、云厂商元数据地址 `169.254.169.254` 及链路本地网段；
-4. **合成前出站内容审查（`R4-N9`）**：`speak()` 与 `synthesize()` 在发送文本给上游 TTS API 前统一执行秘钥脱敏与 `ctx.filters` 审查（`replace` 替换敏感词、`block` 阻断合成），避免向外部语音云接口或直播间扬声器播报敏感内容。
+4. **合成前出站内容审查（`R4-N9`）**：`speak()` 与 `synthesize()` 在发送文本给上游 TTS API 前统一执行密钥脱敏与 `ctx.runtime.moderateOutboundText()` 审查（`redact` 脱敏/替换敏感词、`block` 阻断合成），避免向外部语音云接口或直播间扬声器播报敏感内容。
 
 ---
 
@@ -118,8 +118,17 @@ export interface TtsChannelRecord {
   readonly updatedAt: number
 }
 
+export interface TtsSynthesizeResult {
+  readonly audioBuffer: Buffer
+  readonly filePath: string
+  readonly format: 'mp3' | 'wav' | 'ogg'
+  readonly channelId: string
+  readonly text: string
+  readonly cacheHit: boolean
+}
+
 export interface TtsServiceApi {
-  synthesize(options: TtsSpeakOptions): Promise<{ readonly filePath: string; readonly format: string; readonly cacheHit: boolean }>
+  synthesize(options: TtsSpeakOptions): Promise<TtsSynthesizeResult>
   speak(options: TtsSpeakOptions): Promise<{ readonly utteranceId: string; readonly queuedSentences: number }>
   stopCurrent(): Promise<void>
   clearQueue(): Promise<void>
@@ -154,8 +163,15 @@ export class TtsService extends Service implements TtsServiceApi {
     this.ctx.logger('plugin-tts').info('tts plugin initialized (cache=%s)', this.pluginConfig.cacheDir)
   }
 
-  async synthesize(_options: TtsSpeakOptions): Promise<{ readonly filePath: string; readonly format: string; readonly cacheHit: boolean }> {
-    return { filePath: '', format: 'wav', cacheHit: false }
+  async synthesize(_options: TtsSpeakOptions): Promise<TtsSynthesizeResult> {
+    return {
+      audioBuffer: Buffer.alloc(0),
+      filePath: '',
+      format: 'wav',
+      channelId: '',
+      text: '',
+      cacheHit: false,
+    }
   }
 
   async speak(_options: TtsSpeakOptions): Promise<{ readonly utteranceId: string; readonly queuedSentences: number }> {

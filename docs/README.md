@@ -22,7 +22,7 @@
 |---|---|---|---|---|---|---|
 | `@elysia-ai/plugin-memory` | `plugins/plugin-memory/` | `ctx.memory` | `['db']` | `agent`、`identity`、`llm`、`webui` | `memory__entries`、`memory__extraction_cursors` | [61-plugin-memory.md](./61-plugin-memory.md) |
 | `@elysia-ai/plugin-mcp` | `plugins/plugin-mcp/` | `ctx.mcp` | `['agent']` | `permissions`、`webui` | 0 张表 | [62-plugin-mcp.md](./62-plugin-mcp.md) |
-| `@elysia-ai/plugin-tts` | `plugins/plugin-tts/` | `ctx.tts` | `['db']` | `audio`、`filters`、`commands`、`agent`、`webui` | `tts__channels` | [65-plugin-tts.md](./65-plugin-tts.md) |
+| `@elysia-ai/plugin-tts` | `plugins/plugin-tts/` | `ctx.tts` | `['db']` | `audio`、`runtime`、`commands`、`agent`、`webui` | `tts__channels` | [65-plugin-tts.md](./65-plugin-tts.md) |
 | `@elysia-ai/tools-core` | `plugins/tools-core/` | —（注册核心工具） | `['agent']` | `permissions`、`memory`、`runtime`、`protocol` | 0 张表 | 见 Core 仓 `Elysia-AI/docs/40-modules/agent/433-tools-security-and-sandbox.md` |
 
 ### 2.2 IM 平台适配器（5 个）
