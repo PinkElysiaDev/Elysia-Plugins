@@ -5,6 +5,8 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  repository_dispatch:
+    types: [sibling-updated]
   workflow_dispatch:
     inputs:
       core_ref:
@@ -26,22 +28,34 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout Elysia-Plugins
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           path: Elysia-Plugins
 
       - name: Resolve pinned sibling refs
         id: sibling-refs
         run: |
-          CORE_REF="${{ inputs.core_ref || vars.ELYSIA_CORE_REF }}"
+          CORE_REF="${{ inputs.core_ref }}"
           if [ -z "${CORE_REF}" ]; then
             CORE_REF="$(node -e "const r = JSON.parse(require('node:fs').readFileSync('Elysia-Plugins/sibling-refs.json', 'utf8')); if (!r['Elysia-AI']) process.exit(1); console.log(r['Elysia-AI'])")"
           fi
           echo "core_ref=${CORE_REF}" >> "${GITHUB_OUTPUT}"
           echo "Resolved sibling Elysia-AI ref: ${CORE_REF}"
 
+      - name: Report pinned sibling ref freshness (non-blocking notice)
+        working-directory: Elysia-Plugins
+        run: |
+          node scripts/sync-sibling-refs.mjs --check --source=remote || {
+            code=$?
+            if [ "$code" -eq 2 ]; then
+              echo "::notice::sibling-refs.json is behind latest Elysia-AI main; run 'node scripts/sync-sibling-refs.mjs --write' to update pins."
+            else
+              echo "::warning::Unable to query remote sibling HEAD (exit=$code)"
+            fi
+          }
+
       - name: Checkout sibling Elysia-AI core
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: ${{ github.repository_owner }}/Elysia-AI
           ref: ${{ steps.sibling-refs.outputs.core_ref }}
@@ -49,12 +63,12 @@ jobs:
           path: Elysia-AI
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           package_json_file: Elysia-Plugins/package.json
 
       - name: Setup Node.js 24
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "24"
           cache: pnpm
@@ -99,6 +113,82 @@ jobs:
         working-directory: Elysia-Plugins
         run: pnpm run test:ci
 
+  gates-windows:
+    name: Windows Compatibility, Typecheck & Gates
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout Elysia-Plugins
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: Elysia-Plugins
+
+      - name: Resolve pinned sibling refs
+        id: sibling-refs
+        shell: pwsh
+        run: |
+          $coreRef = "${{ inputs.core_ref }}"
+          if ([string]::IsNullOrWhiteSpace($coreRef)) {
+            $pins = Get-Content -Raw "Elysia-Plugins/sibling-refs.json" | ConvertFrom-Json
+            $coreRef = $pins.'Elysia-AI'
+          }
+          if ([string]::IsNullOrWhiteSpace($coreRef)) { exit 1 }
+          "core_ref=$coreRef" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Resolved sibling Elysia-AI ref: $coreRef"
+
+      - name: Checkout sibling Elysia-AI core
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: ${{ github.repository_owner }}/Elysia-AI
+          ref: ${{ steps.sibling-refs.outputs.core_ref }}
+          token: ${{ secrets.ELYSIA_CROSS_REPO_TOKEN || github.token }}
+          path: Elysia-AI
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          package_json_file: Elysia-Plugins/package.json
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+          cache: pnpm
+          cache-dependency-path: Elysia-Plugins/pnpm-lock.yaml
+
+      - name: Install and build sibling Elysia-AI core
+        working-directory: Elysia-AI
+        shell: pwsh
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm -r --workspace-concurrency=1 run build
+          node scripts/ensure-built.mjs --write-stamps
+          pnpm run build:capabilities-manifest
+
+      - name: Install and build Elysia-Plugins
+        working-directory: Elysia-Plugins
+        shell: pwsh
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm -r --workspace-concurrency=1 run build
+          node scripts/ensure-built.mjs --write-stamps
+
+      - name: Typecheck on Windows
+        working-directory: Elysia-Plugins
+        run: pnpm run typecheck
+
+      - name: Lint and format on Windows checkout
+        working-directory: Elysia-Plugins
+        run: pnpm run lint
+
+      - name: Check architecture boundaries and capabilities on Windows
+        working-directory: Elysia-Plugins
+        run: pnpm run check:deps
+
+      - name: Run key Windows plugin compatibility tests
+        working-directory: Elysia-Plugins
+        run: pnpm exec vitest run plugins/plugin-mcp/test/mcp-atomic-swap.test.ts plugins/plugin-memory/test/identity-merge-rebind.test.ts plugins/plugin-tts/test/security-and-migrations.test.ts plugins/plugin-tts/test/splitter-cache.test.ts plugins/tools-core/test/exec.test.ts plugins/tools-core/test/web-fetch.test.ts plugins/tools-core/test/capabilities-registration.test.ts
+
   postgres-contract:
     name: Live PostgreSQL 16 Plugin Contract (3 Tables)
     runs-on: ubuntu-latest
@@ -119,21 +209,21 @@ jobs:
           --health-retries 10
     steps:
       - name: Checkout Elysia-Plugins
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           path: Elysia-Plugins
 
       - name: Resolve pinned sibling refs
         id: sibling-refs
         run: |
-          CORE_REF="${{ inputs.core_ref || vars.ELYSIA_CORE_REF }}"
+          CORE_REF="${{ inputs.core_ref }}"
           if [ -z "${CORE_REF}" ]; then
             CORE_REF="$(node -e "const r = JSON.parse(require('node:fs').readFileSync('Elysia-Plugins/sibling-refs.json', 'utf8')); if (!r['Elysia-AI']) process.exit(1); console.log(r['Elysia-AI'])")"
           fi
           echo "core_ref=${CORE_REF}" >> "${GITHUB_OUTPUT}"
 
       - name: Checkout sibling Elysia-AI core
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: ${{ github.repository_owner }}/Elysia-AI
           ref: ${{ steps.sibling-refs.outputs.core_ref }}
@@ -141,12 +231,12 @@ jobs:
           path: Elysia-AI
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           package_json_file: Elysia-Plugins/package.json
 
       - name: Setup Node.js 24
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "24"
           cache: pnpm
@@ -186,21 +276,21 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout Elysia-Plugins
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           path: Elysia-Plugins
 
       - name: Resolve pinned sibling refs
         id: sibling-refs
         run: |
-          CORE_REF="${{ inputs.core_ref || vars.ELYSIA_CORE_REF }}"
+          CORE_REF="${{ inputs.core_ref }}"
           if [ -z "${CORE_REF}" ]; then
             CORE_REF="$(node -e "const r = JSON.parse(require('node:fs').readFileSync('Elysia-Plugins/sibling-refs.json', 'utf8')); if (!r['Elysia-AI']) process.exit(1); console.log(r['Elysia-AI'])")"
           fi
           echo "core_ref=${CORE_REF}" >> "${GITHUB_OUTPUT}"
 
       - name: Checkout sibling Elysia-AI core
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: ${{ github.repository_owner }}/Elysia-AI
           ref: ${{ steps.sibling-refs.outputs.core_ref }}
@@ -208,12 +298,12 @@ jobs:
           path: Elysia-AI
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           package_json_file: Elysia-Plugins/package.json
 
       - name: Setup Node.js 24
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "24"
           cache: pnpm
