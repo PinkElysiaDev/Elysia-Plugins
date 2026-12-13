@@ -2,6 +2,7 @@ import {
   type ContentBlock,
   ContentBlockType,
   MCP_NAMESPACE_SEPARATOR,
+  MCP_RAW_TOOL_NAME_PATTERN,
   MCP_SERVER_ID_PATTERN,
   McpErrorCode,
   type McpGenerationSnapshot,
@@ -31,7 +32,6 @@ const MAX_QUALIFIED_TOOL_NAME_LENGTH = 128
 const MAX_SCHEMA_DEPTH = 16
 const FORBIDDEN_PROTO_KEY = '__proto__'
 const JSON_SCHEMA_ENUM_KEY = 'enum'
-const MCP_RAW_TOOL_NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,95}$/
 const VALID_JSON_SCHEMA_TYPES: ReadonlySet<string> = new Set([
   'object',
   'string',

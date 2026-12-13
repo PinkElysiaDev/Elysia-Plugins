@@ -1635,4 +1635,45 @@ describe('McpManager workspace pooling, turn-boundary refresh, reconnect backoff
     expect(await noSseTransport.listTools()).toEqual([])
     await noSseTransport.close()
   })
+
+  it('registers and invokes colon-delimited MCP tool names end-to-end with real ToolRegistry (R5-N2)', async () => {
+    const registry = createToolRegistry()
+    const swapper = new McpAtomicSwapper(registry, NOOP_LOGGER)
+    const config = createGithubConfig({ id: 'github' })
+
+    const invoked: string[] = []
+    const swapResult = swapper.swapGeneration({
+      serverConfig: config,
+      descriptors: [
+        {
+          name: 'issues:list',
+          description: 'List repository issues with colon-scoped name',
+          inputSchema: {
+            type: 'object',
+            properties: { repo: { type: 'string' } },
+            required: ['repo'],
+          },
+        },
+      ],
+      invokeTool: async (toolName, args) => {
+        invoked.push(`${toolName}:${String(args.repo ?? '')}`)
+        return { content: [{ type: 'text', text: `listed:${toolName}` }], isError: false }
+      },
+    })
+
+    expect(swapResult.ok).toBe(true)
+    const qualified = formatMcpToolName('github', 'issues:list')
+    expect(qualified).toBe('mcp__github__issues:list')
+    expect(parseMcpToolName(qualified)).toEqual({ serverId: 'github', toolName: 'issues:list' })
+    const entry = registry.get(qualified)
+    expect(entry).toBeDefined()
+    const execRes = await entry?.execute({ repo: 'PinkElysiaDev/Elysia-AI' }, {
+      sessionId: 'sess-mcp-colon',
+      turnId: 'turn-mcp-colon',
+      toolCallId: 'call-mcp-colon',
+      signal: new AbortController().signal,
+    } as never)
+    expect(execRes?.ok).toBe(true)
+    expect(invoked).toEqual(['issues:list:PinkElysiaDev/Elysia-AI'])
+  })
 })
