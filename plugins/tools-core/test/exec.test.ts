@@ -273,7 +273,7 @@ describe('Opt-in sandboxed core.exec tool', () => {
       },
     )
 
-    expect(resultItem.result.ok).toBe(true)
+    expect(resultItem.result).toMatchObject({ ok: true })
     const outputText = resultItem.result.content
       .map((block) => ('text' in block ? block.text : ''))
       .join('\n')
