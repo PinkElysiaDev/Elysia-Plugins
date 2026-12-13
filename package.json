@@ -10,6 +10,7 @@
   },
   "scripts": {
     "build": "pnpm -r --if-present run build",
+    "postbuild": "node scripts/ensure-built.mjs --write-stamps",
     "build:capabilities-manifest": "node scripts/check-capabilities.mjs --manifest ../Elysia-AI/dist/capabilities-manifest.json --write-manifest dist/capabilities-manifest.json",
     "pretypecheck": "node scripts/ensure-built.mjs",
     "typecheck": "tsc --noEmit && pnpm -r --if-present run typecheck",
