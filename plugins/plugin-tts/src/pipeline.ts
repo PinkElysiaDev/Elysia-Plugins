@@ -47,7 +47,7 @@ type SegmentPlaybackOutcome = (typeof SegmentPlaybackOutcome)[keyof typeof Segme
  * Local structural seam matching `ctx.audio.play(req)` without importing `@elysia-ai/plugin-audio`.
  */
 export interface AudioPlayRequestSeam {
-  readonly channel: 'music' | 'voice' | 'tts'
+  readonly channel: 'music' | 'voice'
   readonly url?: string
   readonly audioBase64?: string
   readonly format?: 'mp3' | 'wav' | 'ogg' | 'flac' | 'pcm'
@@ -82,7 +82,7 @@ export interface AudioServiceSeam {
   /** Start playback on the `voice` bus (automatically ducking `music` and driving lip-sync). */
   play(req: AudioPlayRequestSeam): Promise<void>
   /** Stop playback on the `voice` bus immediately without affecting `music`. */
-  stop(channel: 'music' | 'voice' | 'tts'): Promise<void>
+  stop(channel: 'music' | 'voice'): Promise<void>
 }
 
 /**

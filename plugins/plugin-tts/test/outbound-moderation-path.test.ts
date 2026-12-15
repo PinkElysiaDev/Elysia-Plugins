@@ -101,18 +101,15 @@ describe('plugin-tts outbound moderation path tests (R4-N9)', () => {
       )
 
       const tts = kernel.root.get('tts', true) as TtsService
-      await tts.createChannel(
-        {
-          id: 'ch-mod',
-          name: 'Moderation Test Channel',
-          kind: TtsChannelKind.OPENAI_SPEECH,
-          endpoint: 'https://api.openai.com/v1/audio/speech',
-          format: 'mp3',
-          enabled: true,
-          config: { voice: 'alloy', model: 'tts-1', apiKey: `${'$'}{secret:openai_key}` },
-        },
-        { role: 'owner', actorId: 'owner-1' },
-      )
+      await tts.createChannel({
+        id: 'ch-mod',
+        name: 'Moderation Test Channel',
+        kind: TtsChannelKind.OPENAI_SPEECH,
+        endpoint: 'https://api.openai.com/v1/audio/speech',
+        format: 'mp3',
+        enabled: true,
+        config: { voice: 'alloy', model: 'tts-1', apiKey: `${'$'}{secret:openai_key}` },
+      })
 
       // 1. Redact mode: secrets and blocked keywords are scrubbed BEFORE reaching synthesize() / driver.
       const redactedSynth = await tts.synthesize({

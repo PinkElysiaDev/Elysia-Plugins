@@ -21,13 +21,7 @@ import {
   type ValidatedOutboundUrl,
   validateOutboundUrl,
 } from '@elysia-ai/kernel'
-import {
-  createTtsError,
-  formatTtsErrorMessage,
-  TtsAccessRole,
-  type TtsActorContext,
-  TtsErrorCode,
-} from './config.ts'
+import { createTtsError, formatTtsErrorMessage, TtsErrorCode } from './config.ts'
 
 /** Maximum HTTP redirect hops validated by {@link safeFetchWithRedirects}. */
 export const MAX_TTS_REDIRECT_HOPS = 3
@@ -262,46 +256,8 @@ export interface SafeFetchResult {
 type Ipv6Groups = readonly [number, number, number, number, number, number, number, number]
 
 // ═══════════════════════════════════════════════════════════════════════════
-// Authorization & Secret Safety
+// Secret Safety
 // ═══════════════════════════════════════════════════════════════════════════
-
-/**
- * Enforce strict fail-closed `owner` authorization before mutating channels or running live tests.
- *
- * Rejects both omitted (`undefined`) and non-owner actors with HTTP 403 (`TTS_SECURITY_FORBIDDEN`).
- *
- * @param actor - Caller actor context supplied by control-plane/RPC/service callers.
- * @param operation - Human-readable operation name included in error diagnostics.
- * @throws {ElysiaError} With `TTS_SECURITY_FORBIDDEN` (403) when `actor?.role !== 'owner'`.
- */
-export function assertOwnerAccess(actor: TtsActorContext | undefined, operation: string): void {
-  if (actor?.role === TtsAccessRole.OWNER) return
-  const receivedRole = actor?.role ?? 'anonymous'
-  throw createTtsError({
-    code: TtsErrorCode.SECURITY_FORBIDDEN,
-    message: `Operation "${operation}" requires owner role (received "${receivedRole}")`,
-    details: { operation, role: receivedRole },
-  })
-}
-
-/**
- * Verify that a WebUI RPC request principal holds `owner` privileges.
- *
- * @param principal - Authenticated principal from `RpcRequestContext`.
- * @param operation - RPC method identifier for audit diagnostics.
- * @throws {ElysiaError} With `TTS_SECURITY_FORBIDDEN` (403) if missing or non-owner.
- */
-export function assertRpcOwnerPrincipal(
-  principal: { readonly role: string } | undefined,
-  operation: string,
-): void {
-  if (principal?.role === TtsAccessRole.OWNER) return
-  throw createTtsError({
-    code: TtsErrorCode.SECURITY_FORBIDDEN,
-    message: `RPC "${operation}" requires owner principal`,
-    details: { operation, role: principal?.role ?? 'anonymous' },
-  })
-}
 
 /**
  * Determine whether a field or HTTP header name carries sensitive credential material.

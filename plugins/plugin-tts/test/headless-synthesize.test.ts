@@ -19,7 +19,6 @@ import {
   type AudioPlayRequestSeam,
   type AudioServiceSeam,
   createTtsPlugin,
-  TtsAccessRole,
   TtsAudioFormat,
   TtsChannelKind,
   type TtsDriver,
@@ -29,7 +28,6 @@ import {
 
 const SILENT_LOG_DESTINATION = { write: (): void => {} }
 const TEMP_DIR_PREFIX = 'elysia-tts-headless-'
-const OWNER_ACTOR = Object.freeze({ role: TtsAccessRole.OWNER, actorId: 'headless-owner' })
 const SAMPLE_WAV_BYTES = new Uint8Array([
   0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00, 0x57, 0x41,
 ])
@@ -120,19 +118,16 @@ async function createHeadlessHarness(options?: {
   )
 
   const tts = kernel.root.tts as unknown as TtsService
-  await tts.createChannel(
-    {
-      id: 'headless-ch',
-      name: 'Headless OpenAI Speech',
-      kind: TtsChannelKind.OPENAI_SPEECH,
-      endpoint: 'https://api.openai.com/v1/audio/speech',
-      format: TtsAudioFormat.WAV,
-      enabled: true,
-      config: { voice: 'alloy' },
-    },
-    OWNER_ACTOR,
-  )
-  await tts.setActiveChannel('headless-ch', OWNER_ACTOR)
+  await tts.createChannel({
+    id: 'headless-ch',
+    name: 'Headless OpenAI Speech',
+    kind: TtsChannelKind.OPENAI_SPEECH,
+    endpoint: 'https://api.openai.com/v1/audio/speech',
+    format: TtsAudioFormat.WAV,
+    enabled: true,
+    config: { voice: 'alloy' },
+  })
+  await tts.setActiveChannel('headless-ch')
 
   return { kernel, tts, synthCalls }
 }

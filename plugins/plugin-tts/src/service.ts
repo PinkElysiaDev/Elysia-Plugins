@@ -42,8 +42,6 @@ import {
   TTS_EVENT_UTTERANCE_STARTED,
   TTS_PLUGIN_SHORT_NAME,
   TTS_SERVICE_KEY,
-  TtsAccessRole,
-  type TtsActorContext,
   type TtsChannelCreateInput,
   TtsChannelCreateInputSchema,
   TtsChannelKind,
@@ -83,8 +81,6 @@ import {
 } from './pipeline.ts'
 import {
   assertOriginChangeSafe,
-  assertOwnerAccess,
-  assertRpcOwnerPrincipal,
   type SecretResolverFn,
   type TtsDnsLookupFn,
   type TtsFetchFn,
@@ -113,8 +109,8 @@ const WEBUI_SERVICE_KEY = 'webui'
 const WEBUI_RPC_NAMESPACE = 'tts'
 const WEBUI_ACCESS_OWNER = 'owner' as const
 const WEBUI_ACCESS_OBSERVER = 'observer' as const
-const TTS_SPEAK_CAPABILITY = 'tts.speak'
-const TTS_COMMAND_SPEAK_CAPABILITY = 'tts.command.speak'
+const TTS_SPEAK_CAPABILITY = 'tts:speak'
+const TTS_COMMAND_SPEAK_CAPABILITY = 'tts:command.speak'
 const TTS_PERMISSIONS_PLUGIN_NAME = 'plugin-tts:permissions' as const
 const TTS_PERMISSIONS_EFFECT_LABEL = 'plugin-tts:permissions'
 const MEMBER_DEFAULT_TIER = 'member' as const
@@ -138,21 +134,30 @@ const TTS_CAPABILITY_SPECS = Object.freeze([
 const DEFAULT_PRIORITY = 0
 const MAX_SAMPLE_TEXT_LENGTH = 200
 
-const EmptyRpcInputSchema = z.object({}).strict()
+const EmptyRpcInputSchema = z.object({}).strict().prefault({})
 const RpcOkOutputSchema = z.object({ ok: z.literal(true) }).strict()
 const RpcDeleteOutputSchema = z.object({ isDeleted: z.boolean() }).strict()
 
-const ChannelRecordOutputSchema = z.object({
-  id: z.string(),
-  name: z.string(),
-  kind: z.string(),
-  endpoint: z.string(),
-  format: z.string(),
-  enabled: z.boolean(),
-  configJson: z.string(),
-  revision: z.number().int(),
-  updatedAt: z.number(),
-})
+const ChannelRecordOutputSchema = z
+  .object({
+    id: z.string(),
+    name: z.string(),
+    kind: z.string(),
+    endpoint: z.string(),
+    format: z.string(),
+    enabled: z.boolean(),
+    configJson: z.string(),
+    revision: z.number().int(),
+    createdAt: z.number(),
+    updatedAt: z.number(),
+  })
+  .strict()
+
+const ChannelListOutputSchema = z
+  .object({
+    items: z.array(ChannelRecordOutputSchema),
+  })
+  .strict()
 
 const ActiveChannelOutputSchema = z.object({
   channelId: z.string().nullable(),
@@ -239,6 +244,11 @@ export interface WebuiTtsRpcSpecLike<TInput = unknown, TOutput = unknown> {
  */
 export interface WebuiTtsSeam {
   registerRpc?<TInput, TOutput>(spec: WebuiTtsRpcSpecLike<TInput, TOutput>): Disposable
+  registerExplorerTable?(spec: {
+    readonly table: string
+    readonly defaultSortColumn: string
+    readonly defaultSortDirection?: 'asc' | 'desc'
+  }): Disposable
 }
 
 /**
@@ -349,6 +359,15 @@ function isAudioServiceSeam(value: unknown): value is AudioServiceSeam {
   )
 }
 
+function isWebuiTtsSeam(value: unknown): value is WebuiTtsSeam {
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    (typeof (value as WebuiTtsSeam).registerRpc === 'function' ||
+      typeof (value as WebuiTtsSeam).registerExplorerTable === 'function')
+  )
+}
+
 function isUniqueConstraintError(error: unknown): boolean {
   const message = formatTtsErrorMessage(error).toLowerCase()
   return message.includes('unique constraint') || message.includes('duplicate key')
@@ -382,6 +401,7 @@ export class TtsService extends Service implements TtsServiceApi {
   private isInitialized = false
   private rawAudioTarget: unknown = null
   private pipeline: TtsPlaybackPipeline | null = null
+  private detachFromWebui: Disposable | null = null
 
   /**
    * Construct a new {@link TtsService} bound to the owning Cordis {@link Context}.
@@ -433,12 +453,15 @@ export class TtsService extends Service implements TtsServiceApi {
       await this.cache.init()
       this.isInitialized = true
       this.attachInitialAudioSeam()
+      this.attachWebuiIfAvailable()
 
-      const unsubscribeAudioService = this.serviceCtx.on(
+      const unsubscribeServiceEvents = this.serviceCtx.on(
         'internal/service',
         (serviceName, value) => {
           if (serviceName === AUDIO_SERVICE_KEY) {
             this.handleAudioServiceChanged(value)
+          } else if (serviceName === WEBUI_SERVICE_KEY) {
+            this.handleWebuiServiceChanged(value)
           }
         },
       )
@@ -465,9 +488,10 @@ export class TtsService extends Service implements TtsServiceApi {
         for (const dispose of optionalDisposables) {
           dispose()
         }
+        this.detachWebui()
         unsubscribeExecutorState()
         unsubscribeAudioEnded()
-        unsubscribeAudioService()
+        unsubscribeServiceEvents()
         this.isInitialized = false
         this.rawAudioTarget = null
         const activePipeline = this.pipeline
@@ -671,10 +695,8 @@ export class TtsService extends Service implements TtsServiceApi {
    * Set the active default channel ID, or pass `null` to mute global TTS playback.
    *
    * @param channelId - Target enabled channel ID or `null`.
-   * @param actor - Caller authorization context (strict fail-closed `owner` role required).
    */
-  async setActiveChannel(channelId: string | null, actor?: TtsActorContext): Promise<void> {
-    assertOwnerAccess(actor, 'tts.setActiveChannel')
+  async setActiveChannel(channelId: string | null): Promise<void> {
     if (channelId === null) {
       this.activeChannelId = null
       return
@@ -698,18 +720,13 @@ export class TtsService extends Service implements TtsServiceApi {
   }
 
   /**
-   * Create a new TTS channel after enforcing owner RBAC, secret-reference storage rules,
+   * Create a new TTS channel after enforcing secret-reference storage rules,
    * schema validation, and static SSRF endpoint validation.
    *
    * @param rawInput - Channel creation payload.
-   * @param actor - Caller authorization context (strict fail-closed `owner` role required).
    * @returns Newly persisted {@link TtsChannelRecord}.
    */
-  async createChannel(
-    rawInput: TtsChannelCreateInput,
-    actor?: TtsActorContext,
-  ): Promise<TtsChannelRecord> {
-    assertOwnerAccess(actor, 'tts.createChannel')
+  async createChannel(rawInput: TtsChannelCreateInput): Promise<TtsChannelRecord> {
     const parsed = TtsChannelCreateInputSchema.safeParse(rawInput)
     if (!parsed.success) {
       throw createTtsError({
@@ -748,22 +765,21 @@ export class TtsService extends Service implements TtsServiceApi {
   }
 
   /**
-   * Update an existing TTS channel after enforcing owner RBAC, secret storage checks,
-   * origin-change credential exfiltration guards, and static SSRF validation.
+   * Update an existing TTS channel after enforcing secret storage checks,
+   * origin-change credential exfiltration guards, static SSRF validation,
+   * and optimistic `revision` CAS.
    *
    * @param channelId - Target channel identifier.
    * @param rawPatch - Partial fields to update.
-   * @param actor - Caller authorization context (strict fail-closed `owner` role required).
    * @returns Updated {@link TtsChannelRecord} with incremented `revision`.
    */
   async updateChannel(
     channelId: string,
     rawPatch: TtsChannelUpdateInput,
-    actor?: TtsActorContext,
   ): Promise<TtsChannelRecord> {
-    assertOwnerAccess(actor, 'tts.updateChannel')
     const patch = this.parseChannelUpdatePatch(rawPatch)
     const existing = await this.requireChannelRow(channelId)
+    const expectedRevision = patch.expectedRevision ?? existing.revision
     const merged = await this.prepareUpdatedChannelPayload(existing, patch)
 
     const updated = await updateTtsChannelRow(this.serviceCtx.db, {
@@ -774,7 +790,8 @@ export class TtsService extends Service implements TtsServiceApi {
       format: patch.format ?? existing.format,
       isEnabled: patch.enabled ?? existing.enabled,
       configJson: JSON.stringify(merged.config),
-      nextRevision: existing.revision + 1,
+      expectedRevision,
+      nextRevision: expectedRevision + 1,
       updatedAt: this.now(),
     })
     if (updated === null) {
@@ -845,11 +862,9 @@ export class TtsService extends Service implements TtsServiceApi {
    * Delete a persisted TTS channel and deactivate it if it was the active channel.
    *
    * @param channelId - Channel identifier to delete.
-   * @param actor - Caller authorization context (strict fail-closed `owner` role required).
    * @returns `true` if a row was deleted, or `false` if not found.
    */
-  async deleteChannel(channelId: string, actor?: TtsActorContext): Promise<boolean> {
-    assertOwnerAccess(actor, 'tts.deleteChannel')
+  async deleteChannel(channelId: string): Promise<boolean> {
     const isDeleted = await deleteTtsChannelRow(this.serviceCtx.db, channelId)
     if (isDeleted && this.activeChannelId === channelId) {
       this.activeChannelId = null
@@ -862,15 +877,9 @@ export class TtsService extends Service implements TtsServiceApi {
    *
    * @param channelId - Target channel identifier to test.
    * @param sampleText - Optional short phrase (defaults to built-in Chinese test phrase).
-   * @param actor - Caller authorization context (strict fail-closed `owner` role required).
    * @returns Latency and sanitized pass/fail outcome.
    */
-  async testChannel(
-    channelId: string,
-    sampleText?: string,
-    actor?: TtsActorContext,
-  ): Promise<TtsTestChannelResult> {
-    assertOwnerAccess(actor, 'tts.testChannel')
+  async testChannel(channelId: string, sampleText?: string): Promise<TtsTestChannelResult> {
     const startedAt = this.now()
     const channel = await findTtsChannelRow(this.serviceCtx.db, channelId)
     if (channel === null) {
@@ -1085,11 +1094,7 @@ export class TtsService extends Service implements TtsServiceApi {
 
   private registerOptionalIntegrations(): readonly Disposable[] {
     this.mountPermissionsSubPlugin()
-    return [
-      ...this.registerOptionalCommand(),
-      ...this.registerOptionalAgentTool(),
-      ...this.registerOptionalWebuiRpcs(),
-    ]
+    return [...this.registerOptionalCommand(), ...this.registerOptionalAgentTool()]
   }
 
   private mountPermissionsSubPlugin(): void {
@@ -1189,16 +1194,54 @@ export class TtsService extends Service implements TtsServiceApi {
     return [agent.registerTool(toolEntry)]
   }
 
-  private registerOptionalWebuiRpcs(): readonly Disposable[] {
-    const webui = this.serviceCtx.get(WEBUI_SERVICE_KEY, true) as WebuiTtsSeam | undefined
-    if (typeof webui?.registerRpc !== 'function') return []
-    const registerRpc = webui.registerRpc.bind(webui)
-    return [
-      ...this.registerWebuiReadRpcs(registerRpc),
-      ...this.registerWebuiChannelCrudRpcs(registerRpc),
-      ...this.registerWebuiChannelControlRpcs(registerRpc),
-      ...this.registerWebuiPlaybackRpcs(registerRpc),
-    ]
+  private attachWebuiIfAvailable(): void {
+    const webui = this.serviceCtx.get(WEBUI_SERVICE_KEY, true)
+    if (isWebuiTtsSeam(webui)) {
+      this.bindToWebui(webui)
+    }
+  }
+
+  private handleWebuiServiceChanged(value: unknown): void {
+    if (!this.isInitialized) return
+    if (isWebuiTtsSeam(value)) {
+      this.bindToWebui(value)
+      return
+    }
+    this.detachWebui()
+  }
+
+  private bindToWebui(webui: WebuiTtsSeam): void {
+    this.detachWebui()
+    const disposables: Disposable[] = []
+    if (typeof webui.registerRpc === 'function') {
+      const registerRpc = webui.registerRpc.bind(webui)
+      disposables.push(
+        ...this.registerWebuiReadRpcs(registerRpc),
+        ...this.registerWebuiChannelCrudRpcs(registerRpc),
+        ...this.registerWebuiChannelControlRpcs(registerRpc),
+        ...this.registerWebuiPlaybackRpcs(registerRpc),
+      )
+    }
+    if (typeof webui.registerExplorerTable === 'function') {
+      disposables.push(
+        webui.registerExplorerTable({
+          table: 'tts__channels',
+          defaultSortColumn: 'updated_at',
+          defaultSortDirection: 'desc',
+        }),
+      )
+    }
+    this.detachFromWebui = () => {
+      for (const dispose of disposables.splice(0).reverse()) {
+        dispose()
+      }
+    }
+  }
+
+  private detachWebui(): void {
+    const detach = this.detachFromWebui
+    this.detachFromWebui = null
+    detach?.()
   }
 
   private registerWebuiReadRpcs(
@@ -1212,8 +1255,8 @@ export class TtsService extends Service implements TtsServiceApi {
         access: WEBUI_ACCESS_OBSERVER,
         requiresServices: [TTS_SERVICE_KEY],
         input: EmptyRpcInputSchema,
-        output: z.array(ChannelRecordOutputSchema),
-        handler: async () => [...(await this.listChannels())],
+        output: ChannelListOutputSchema,
+        handler: async () => ({ items: [...(await this.listChannels())] }),
       }),
       registerRpc({
         namespace: WEBUI_RPC_NAMESPACE,
@@ -1240,13 +1283,7 @@ export class TtsService extends Service implements TtsServiceApi {
         requiresServices: [TTS_SERVICE_KEY],
         input: TtsChannelCreateInputSchema,
         output: ChannelRecordOutputSchema,
-        handler: async (input, rpcCtx) => {
-          assertRpcOwnerPrincipal(rpcCtx?.principal, 'tts/createChannel')
-          return this.createChannel(input, {
-            role: TtsAccessRole.OWNER,
-            actorId: rpcCtx?.principal?.subject,
-          })
-        },
+        handler: async (input) => this.createChannel(input),
       }),
       registerRpc({
         namespace: WEBUI_RPC_NAMESPACE,
@@ -1256,13 +1293,9 @@ export class TtsService extends Service implements TtsServiceApi {
         requiresServices: [TTS_SERVICE_KEY],
         input: UpdateChannelRpcInputSchema,
         output: ChannelRecordOutputSchema,
-        handler: async (input, rpcCtx) => {
-          assertRpcOwnerPrincipal(rpcCtx?.principal, 'tts/updateChannel')
+        handler: async (input) => {
           const { id, ...patch } = input
-          return this.updateChannel(id, patch, {
-            role: TtsAccessRole.OWNER,
-            actorId: rpcCtx?.principal?.subject,
-          })
+          return this.updateChannel(id, patch)
         },
       }),
       registerRpc({
@@ -1273,15 +1306,9 @@ export class TtsService extends Service implements TtsServiceApi {
         requiresServices: [TTS_SERVICE_KEY],
         input: DeleteChannelRpcInputSchema,
         output: RpcDeleteOutputSchema,
-        handler: async (input, rpcCtx) => {
-          assertRpcOwnerPrincipal(rpcCtx?.principal, 'tts/deleteChannel')
-          return {
-            isDeleted: await this.deleteChannel(input.id, {
-              role: TtsAccessRole.OWNER,
-              actorId: rpcCtx?.principal?.subject,
-            }),
-          }
-        },
+        handler: async (input) => ({
+          isDeleted: await this.deleteChannel(input.id),
+        }),
       }),
     ]
   }
@@ -1298,12 +1325,8 @@ export class TtsService extends Service implements TtsServiceApi {
         requiresServices: [TTS_SERVICE_KEY],
         input: SetActiveChannelRpcInputSchema,
         output: RpcOkOutputSchema,
-        handler: async (input, rpcCtx) => {
-          assertRpcOwnerPrincipal(rpcCtx?.principal, 'tts/setActiveChannel')
-          await this.setActiveChannel(input.channelId, {
-            role: TtsAccessRole.OWNER,
-            actorId: rpcCtx?.principal?.subject,
-          })
+        handler: async (input) => {
+          await this.setActiveChannel(input.channelId)
           return { ok: true }
         },
       }),
@@ -1315,13 +1338,7 @@ export class TtsService extends Service implements TtsServiceApi {
         requiresServices: [TTS_SERVICE_KEY],
         input: TestChannelRpcInputSchema,
         output: TestChannelOutputSchema,
-        handler: async (input, rpcCtx) => {
-          assertRpcOwnerPrincipal(rpcCtx?.principal, 'tts/testChannel')
-          return this.testChannel(input.channelId, input.sampleText, {
-            role: TtsAccessRole.OWNER,
-            actorId: rpcCtx?.principal?.subject,
-          })
-        },
+        handler: async (input) => this.testChannel(input.channelId, input.sampleText),
       }),
     ]
   }
@@ -1338,10 +1355,7 @@ export class TtsService extends Service implements TtsServiceApi {
         requiresServices: [TTS_SERVICE_KEY],
         input: SpeakRpcInputSchema,
         output: SpeakRpcOutputSchema,
-        handler: async (input, rpcCtx) => {
-          assertRpcOwnerPrincipal(rpcCtx?.principal, 'tts/speak')
-          return this.speak(input)
-        },
+        handler: async (input) => this.speak(input),
       }),
       registerRpc({
         namespace: WEBUI_RPC_NAMESPACE,
@@ -1351,8 +1365,7 @@ export class TtsService extends Service implements TtsServiceApi {
         requiresServices: [TTS_SERVICE_KEY],
         input: EmptyRpcInputSchema,
         output: RpcOkOutputSchema,
-        handler: async (_input, rpcCtx) => {
-          assertRpcOwnerPrincipal(rpcCtx?.principal, 'tts/stopCurrent')
+        handler: async () => {
           await this.stopCurrent()
           return { ok: true }
         },
@@ -1365,8 +1378,7 @@ export class TtsService extends Service implements TtsServiceApi {
         requiresServices: [TTS_SERVICE_KEY],
         input: EmptyRpcInputSchema,
         output: RpcOkOutputSchema,
-        handler: async (_input, rpcCtx) => {
-          assertRpcOwnerPrincipal(rpcCtx?.principal, 'tts/clearQueue')
+        handler: async () => {
           await this.clearQueue()
           return { ok: true }
         },

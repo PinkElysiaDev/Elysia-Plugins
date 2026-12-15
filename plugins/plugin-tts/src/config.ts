@@ -180,26 +180,13 @@ export type TtsUtteranceEndReason =
   (typeof TtsUtteranceEndReason)[keyof typeof TtsUtteranceEndReason]
 
 /**
- * Access roles recognized by TTS administrative authorization guards (`as const`).
- */
-export const TtsAccessRole = {
-  OWNER: 'owner',
-  ADMIN: 'admin',
-  OBSERVER: 'observer',
-  MEMBER: 'member',
-  GUEST: 'guest',
-} as const
-
-/** Union of supported {@link TtsAccessRole} literals. */
-export type TtsAccessRole = (typeof TtsAccessRole)[keyof typeof TtsAccessRole]
-
-/**
  * Machine-readable error codes emitted by `@elysia-ai/plugin-tts` (`as const`).
  */
 export const TtsErrorCode = {
   INVALID_CONFIG: 'TTS_INVALID_CONFIG',
   INVALID_CHANNEL: 'TTS_INVALID_CHANNEL',
   CHANNEL_ALREADY_EXISTS: 'TTS_CHANNEL_ALREADY_EXISTS',
+  CHANNEL_CONFLICT: 'TTS_CHANNEL_CONFLICT',
   CHANNEL_NOT_FOUND: 'TTS_CHANNEL_NOT_FOUND',
   CHANNEL_DISABLED: 'TTS_CHANNEL_DISABLED',
   NO_ACTIVE_CHANNEL: 'TTS_NO_ACTIVE_CHANNEL',
@@ -265,69 +252,71 @@ export type HttpTemplateResponseMode =
 /**
  * Synchronous Zod v4 configuration schema for `@elysia-ai/plugin-tts`.
  */
-export const TtsPluginConfig = z.object({
-  /** Default active channel identifier (`null` disables global TTS playback). */
-  activeChannelId: z.string().nullable().default(null),
-  /** Directory path (relative to workspace root or absolute) for SHA-256 disk LRU cache. */
-  cacheDir: z.string().min(1).default(DEFAULT_TTS_CACHE_DIR),
-  /** Maximum disk cache capacity in MiB (`10..4096`, default `512`). */
-  maxCacheMb: z.number().int().min(MIN_CACHE_MB).max(MAX_CACHE_MB).default(DEFAULT_MAX_CACHE_MB),
-  /** Maximum cached audio files retained before LRU eviction (`1..50000`, default `2000`). */
-  maxCacheEntries: z
-    .number()
-    .int()
-    .min(MIN_CACHE_ENTRIES)
-    .max(MAX_CACHE_ENTRIES)
-    .default(DEFAULT_MAX_CACHE_ENTRIES),
-  /** Parallel sentence pre-synthesis pool concurrency (`1..4`, default `2`). */
-  prefetchConcurrency: z
-    .number()
-    .int()
-    .min(MIN_PREFETCH_CONCURRENCY)
-    .max(MAX_PREFETCH_CONCURRENCY)
-    .default(DEFAULT_PREFETCH_CONCURRENCY),
-  /** Maximum sanitized characters spoken per `speak()` call (`50..2000`, default `400`). */
-  maxTextLength: z
-    .number()
-    .int()
-    .min(MIN_TEXT_LENGTH)
-    .max(MAX_TEXT_LENGTH)
-    .default(DEFAULT_MAX_TEXT_LENGTH),
-  /** Maximum queued utterances awaiting playback (`1..100`, default `20`). */
-  maxQueueItems: z
-    .number()
-    .int()
-    .min(MIN_QUEUE_ITEMS)
-    .max(MAX_QUEUE_ITEMS)
-    .default(DEFAULT_MAX_QUEUE_ITEMS),
-  /** Per-sentence upstream HTTP/WS request timeout in milliseconds (`1000..60000`, default `15000`). */
-  requestTimeoutMs: z
-    .number()
-    .int()
-    .min(MIN_REQUEST_TIMEOUT_MS)
-    .max(MAX_REQUEST_TIMEOUT_MS)
-    .default(DEFAULT_REQUEST_TIMEOUT_MS),
-  /** Optional explicit per-segment playback watchdog ceiling in milliseconds (`5000..300000`). */
-  maxSegmentPlaybackMs: z
-    .number()
-    .int()
-    .min(MIN_SEGMENT_PLAYBACK_MS)
-    .max(MAX_SEGMENT_PLAYBACK_MS)
-    .optional(),
-  /** Maximum retries per sentence on retryable synthesis errors (`0..5`, default `2`). */
-  maxSynthesisRetries: z
-    .number()
-    .int()
-    .min(MIN_SYNTHESIS_MAX_RETRIES)
-    .max(MAX_SYNTHESIS_MAX_RETRIES)
-    .default(DEFAULT_SYNTHESIS_MAX_RETRIES),
-  /** Whether loopback targets (`127.0.0.1` / `localhost` / `::1`) are permitted (default `true`). */
-  isLoopbackAllowed: z.boolean().default(true),
-  /** Whether RFC1918/ULA private LAN targets are permitted (default `false`; metadata always blocked). */
-  isPrivateNetworkAllowed: z.boolean().default(false),
-  /** Whether plaintext `http://` is permitted on public hosts (default `false`; HTTPS required). */
-  isInsecureHttpAllowed: z.boolean().default(false),
-})
+export const TtsPluginConfig = z
+  .object({
+    /** Default active channel identifier (`null` disables global TTS playback). */
+    activeChannelId: z.string().nullable().default(null),
+    /** Directory path (relative to workspace root or absolute) for SHA-256 disk LRU cache. */
+    cacheDir: z.string().min(1).default(DEFAULT_TTS_CACHE_DIR),
+    /** Maximum disk cache capacity in MiB (`10..4096`, default `512`). */
+    maxCacheMb: z.number().int().min(MIN_CACHE_MB).max(MAX_CACHE_MB).default(DEFAULT_MAX_CACHE_MB),
+    /** Maximum cached audio files retained before LRU eviction (`1..50000`, default `2000`). */
+    maxCacheEntries: z
+      .number()
+      .int()
+      .min(MIN_CACHE_ENTRIES)
+      .max(MAX_CACHE_ENTRIES)
+      .default(DEFAULT_MAX_CACHE_ENTRIES),
+    /** Parallel sentence pre-synthesis pool concurrency (`1..4`, default `2`). */
+    prefetchConcurrency: z
+      .number()
+      .int()
+      .min(MIN_PREFETCH_CONCURRENCY)
+      .max(MAX_PREFETCH_CONCURRENCY)
+      .default(DEFAULT_PREFETCH_CONCURRENCY),
+    /** Maximum sanitized characters spoken per `speak()` call (`50..2000`, default `400`). */
+    maxTextLength: z
+      .number()
+      .int()
+      .min(MIN_TEXT_LENGTH)
+      .max(MAX_TEXT_LENGTH)
+      .default(DEFAULT_MAX_TEXT_LENGTH),
+    /** Maximum queued utterances awaiting playback (`1..100`, default `20`). */
+    maxQueueItems: z
+      .number()
+      .int()
+      .min(MIN_QUEUE_ITEMS)
+      .max(MAX_QUEUE_ITEMS)
+      .default(DEFAULT_MAX_QUEUE_ITEMS),
+    /** Per-sentence upstream HTTP/WS request timeout in milliseconds (`1000..60000`, default `15000`). */
+    requestTimeoutMs: z
+      .number()
+      .int()
+      .min(MIN_REQUEST_TIMEOUT_MS)
+      .max(MAX_REQUEST_TIMEOUT_MS)
+      .default(DEFAULT_REQUEST_TIMEOUT_MS),
+    /** Optional explicit per-segment playback watchdog ceiling in milliseconds (`5000..300000`). */
+    maxSegmentPlaybackMs: z
+      .number()
+      .int()
+      .min(MIN_SEGMENT_PLAYBACK_MS)
+      .max(MAX_SEGMENT_PLAYBACK_MS)
+      .optional(),
+    /** Maximum retries per sentence on retryable synthesis errors (`0..5`, default `2`). */
+    maxSynthesisRetries: z
+      .number()
+      .int()
+      .min(MIN_SYNTHESIS_MAX_RETRIES)
+      .max(MAX_SYNTHESIS_MAX_RETRIES)
+      .default(DEFAULT_SYNTHESIS_MAX_RETRIES),
+    /** Whether loopback targets (`127.0.0.1` / `localhost` / `::1`) are permitted (default `true`). */
+    isLoopbackAllowed: z.boolean().default(true),
+    /** Whether RFC1918/ULA private LAN targets are permitted (default `false`; metadata always blocked). */
+    isPrivateNetworkAllowed: z.boolean().default(false),
+    /** Whether plaintext `http://` is permitted on public hosts (default `false`; HTTPS required). */
+    isInsecureHttpAllowed: z.boolean().default(false),
+  })
+  .strict()
 
 /** Resolved validated configuration type for `@elysia-ai/plugin-tts`. */
 export type TtsPluginConfig = z.infer<typeof TtsPluginConfig>
@@ -451,15 +440,17 @@ export const TtsAudioFormatSchema = z.enum([
 /**
  * Zod v4 schema validating inputs to channel creation.
  */
-export const TtsChannelCreateInputSchema = z.object({
-  id: z.string().trim().min(1).max(MAX_CHANNEL_ID_LENGTH).regex(CHANNEL_ID_PATTERN),
-  name: z.string().trim().min(1).max(MAX_CHANNEL_NAME_LENGTH),
-  kind: TtsChannelKindSchema,
-  endpoint: z.string().trim().max(MAX_ENDPOINT_LENGTH).default(''),
-  format: TtsAudioFormatSchema.default(TtsAudioFormat.WAV),
-  enabled: z.boolean().default(true),
-  config: z.record(z.string(), z.unknown()).default({}),
-})
+export const TtsChannelCreateInputSchema = z
+  .object({
+    id: z.string().trim().min(1).max(MAX_CHANNEL_ID_LENGTH).regex(CHANNEL_ID_PATTERN),
+    name: z.string().trim().min(1).max(MAX_CHANNEL_NAME_LENGTH),
+    kind: TtsChannelKindSchema,
+    endpoint: z.string().trim().max(MAX_ENDPOINT_LENGTH).default(''),
+    format: TtsAudioFormatSchema.default(TtsAudioFormat.WAV),
+    enabled: z.boolean().default(true),
+    config: z.record(z.string(), z.unknown()).default({}),
+  })
+  .strict()
 
 /** Input payload accepted by {@link TtsServiceApi.createChannel}. */
 export type TtsChannelCreateInput = z.input<typeof TtsChannelCreateInputSchema>
@@ -467,28 +458,21 @@ export type TtsChannelCreateInput = z.input<typeof TtsChannelCreateInputSchema>
 /**
  * Zod v4 schema validating inputs to channel updates.
  */
-export const TtsChannelUpdateInputSchema = z.object({
-  name: z.string().trim().min(1).max(MAX_CHANNEL_NAME_LENGTH).optional(),
-  kind: TtsChannelKindSchema.optional(),
-  endpoint: z.string().trim().max(MAX_ENDPOINT_LENGTH).optional(),
-  format: TtsAudioFormatSchema.optional(),
-  enabled: z.boolean().optional(),
-  config: z.record(z.string(), z.unknown()).optional(),
-  isOriginChangeConfirmed: z.boolean().optional(),
-})
+export const TtsChannelUpdateInputSchema = z
+  .object({
+    name: z.string().trim().min(1).max(MAX_CHANNEL_NAME_LENGTH).optional(),
+    kind: TtsChannelKindSchema.optional(),
+    endpoint: z.string().trim().max(MAX_ENDPOINT_LENGTH).optional(),
+    format: TtsAudioFormatSchema.optional(),
+    enabled: z.boolean().optional(),
+    config: z.record(z.string(), z.unknown()).optional(),
+    expectedRevision: z.number().int().min(1).optional(),
+    isOriginChangeConfirmed: z.boolean().optional(),
+  })
+  .strict()
 
 /** Input payload accepted by {@link TtsServiceApi.updateChannel}. */
 export type TtsChannelUpdateInput = z.input<typeof TtsChannelUpdateInputSchema>
-
-/**
- * Caller authorization metadata passed to privileged channel management operations.
- */
-export interface TtsActorContext {
-  /** Authenticated control-plane or runtime role (`owner` required for writes & channel tests). */
-  readonly role: TtsAccessRole
-  /** Optional stable caller identifier for audit diagnostics. */
-  readonly actorId?: string
-}
 
 /**
  * Options accepted by {@link TtsServiceApi.speak}.
@@ -567,6 +551,7 @@ export interface TtsChannelRecord {
   readonly enabled: boolean
   readonly configJson: string
   readonly revision: number
+  readonly createdAt: number
   readonly updatedAt: number
 }
 
@@ -619,24 +604,16 @@ export interface TtsServiceApi {
   getChannel(channelId: string): Promise<TtsChannelRecord | null>
   /** Return the currently active default TTS channel ID (`null` when globally muted). */
   getActiveChannelId(): string | null
-  /** Set or clear (`null`) the active default TTS channel (strict fail-closed `owner` actor required). */
-  setActiveChannel(channelId: string | null, actor?: TtsActorContext): Promise<void>
-  /** Create a validated TTS channel with strict secret-reference and SSRF checks (fail-closed `owner` required). */
-  createChannel(input: TtsChannelCreateInput, actor?: TtsActorContext): Promise<TtsChannelRecord>
-  /** Update an existing TTS channel with origin-change anti-exfiltration checks (fail-closed `owner` required). */
-  updateChannel(
-    channelId: string,
-    patch: TtsChannelUpdateInput,
-    actor?: TtsActorContext,
-  ): Promise<TtsChannelRecord>
-  /** Delete a TTS channel by ID (fail-closed `owner` required). */
-  deleteChannel(channelId: string, actor?: TtsActorContext): Promise<boolean>
-  /** Synthesize a test phrase against a configured channel without leaking secrets (fail-closed `owner` required). */
-  testChannel(
-    channelId: string,
-    sampleText?: string,
-    actor?: TtsActorContext,
-  ): Promise<TtsTestChannelResult>
+  /** Set or clear (`null`) the active default TTS channel. */
+  setActiveChannel(channelId: string | null): Promise<void>
+  /** Create a validated TTS channel with strict secret-reference and SSRF checks. */
+  createChannel(input: TtsChannelCreateInput): Promise<TtsChannelRecord>
+  /** Update an existing TTS channel with origin-change anti-exfiltration and CAS revision checks. */
+  updateChannel(channelId: string, patch: TtsChannelUpdateInput): Promise<TtsChannelRecord>
+  /** Delete a TTS channel by ID. */
+  deleteChannel(channelId: string): Promise<boolean>
+  /** Synthesize a test phrase against a configured channel without leaking secrets. */
+  testChannel(channelId: string, sampleText?: string): Promise<TtsTestChannelResult>
 }
 
 /**
@@ -655,6 +632,7 @@ const DEFAULT_HTTP_STATUS_BY_CODE: Readonly<Record<TtsErrorCode, number>> = {
   [TtsErrorCode.INVALID_CONFIG]: HTTP_STATUS_BAD_REQUEST,
   [TtsErrorCode.INVALID_CHANNEL]: HTTP_STATUS_BAD_REQUEST,
   [TtsErrorCode.CHANNEL_ALREADY_EXISTS]: HTTP_STATUS_CONFLICT,
+  [TtsErrorCode.CHANNEL_CONFLICT]: HTTP_STATUS_CONFLICT,
   [TtsErrorCode.CHANNEL_NOT_FOUND]: HTTP_STATUS_NOT_FOUND,
   [TtsErrorCode.CHANNEL_DISABLED]: HTTP_STATUS_CONFLICT,
   [TtsErrorCode.NO_ACTIVE_CHANNEL]: HTTP_STATUS_SERVICE_UNAVAILABLE,
@@ -680,6 +658,7 @@ const DEFAULT_RETRYABLE_BY_CODE: Readonly<Record<TtsErrorCode, boolean>> = {
   [TtsErrorCode.INVALID_CONFIG]: false,
   [TtsErrorCode.INVALID_CHANNEL]: false,
   [TtsErrorCode.CHANNEL_ALREADY_EXISTS]: false,
+  [TtsErrorCode.CHANNEL_CONFLICT]: false,
   [TtsErrorCode.CHANNEL_NOT_FOUND]: false,
   [TtsErrorCode.CHANNEL_DISABLED]: false,
   [TtsErrorCode.NO_ACTIVE_CHANNEL]: false,

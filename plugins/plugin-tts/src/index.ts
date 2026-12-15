@@ -78,8 +78,6 @@ export {
   TTS_PACKAGE_NAME,
   TTS_PLUGIN_SHORT_NAME,
   TTS_SERVICE_KEY,
-  TtsAccessRole,
-  type TtsActorContext,
   TtsAudioFormat,
   TtsAudioFormatSchema,
   type TtsChannelCreateInput,
@@ -164,8 +162,6 @@ export {
 export {
   assertOriginChangeSafe,
   assertOutboundHeadersSafe,
-  assertOwnerAccess,
-  assertRpcOwnerPrincipal,
   classifyHostAddress,
   createLinkedTimeoutSignal,
   extractSecretReferenceKeys,

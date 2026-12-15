@@ -33,10 +33,10 @@ import {
   TTS_INIT_MIGRATION_VERSION,
   TTS_MIGRATION_SCOPE,
   TTS_PLUGIN_SHORT_NAME,
-  TtsAccessRole,
   TtsAudioFormat,
   TtsChannelKind,
   TtsErrorCode,
+  TtsPluginConfig,
   type TtsService,
   type TtsServiceRuntimeOptions,
   validateTtsEndpointUrl,
@@ -49,7 +49,7 @@ const TEMP_DIR_PREFIX = 'elysia-tts-sec-test-'
 const LOOPBACK_HOST = '127.0.0.1'
 const EPHEMERAL_PORT = 0
 const HTTP_STATUS_FOUND = 302
-const HTTP_STATUS_FORBIDDEN = 403
+const HTTP_STATUS_CONFLICT = 409
 const HTTP_STATUS_TEMPORARY_REDIRECT = 307
 const HTTP_STATUS_INTERNAL_ERROR = 500
 const HTTP_STATUS_OK = 200
@@ -57,7 +57,6 @@ const SHORT_TIMEOUT_MS = 3_000
 const REAL_API_SECRET = 'sk-super-confidential-tts-key-987654321'
 const OPENAI_SECRET_REF = `\${secret:tts.openai}`
 const MASKED_SECRET_REF = `\${secret:tts.masked}`
-const OWNER_ACTOR = Object.freeze({ role: TtsAccessRole.OWNER, actorId: 'sec-owner' })
 
 class StubSecConfigService extends Service implements ConfigService {
   static readonly provide = 'config' as const
@@ -120,6 +119,7 @@ class NoopAudioService extends Service implements AudioServiceSeam {
 class CaptureWebuiService extends Service implements WebuiTtsSeam {
   static readonly provide = 'webui' as const
   readonly rpcs = new Map<string, WebuiTtsRpcSpecLike>()
+  readonly explorerTables: string[] = []
 
   constructor(ctx: Context) {
     super(ctx, CaptureWebuiService.provide)
@@ -130,6 +130,14 @@ class CaptureWebuiService extends Service implements WebuiTtsSeam {
     this.rpcs.set(key, spec as WebuiTtsRpcSpecLike)
     return () => {
       this.rpcs.delete(key)
+    }
+  }
+
+  registerExplorerTable(spec: { readonly table: string }): Disposable {
+    this.explorerTables.push(spec.table)
+    return () => {
+      const idx = this.explorerTables.indexOf(spec.table)
+      if (idx >= 0) this.explorerTables.splice(idx, 1)
     }
   }
 }
@@ -224,16 +232,16 @@ describe('plugin:tts migrations and zero-plaintext-secret database audit', () =>
     `.execute(fixture.kernel.root.db.kysely)
     expect(indexRows.rows.map((row) => row.name)).toContain('idx_tts__channels_enabled')
 
-    await fixture.tts.createChannel(
-      {
-        id: 'audit-oa',
-        name: 'Audit OpenAI',
-        kind: TtsChannelKind.OPENAI_SPEECH,
-        format: TtsAudioFormat.WAV,
-        config: { apiKey: OPENAI_SECRET_REF },
-      },
-      OWNER_ACTOR,
-    )
+    const created = await fixture.tts.createChannel({
+      id: 'audit-oa',
+      name: 'Audit OpenAI',
+      kind: TtsChannelKind.OPENAI_SPEECH,
+      format: TtsAudioFormat.WAV,
+      config: { apiKey: OPENAI_SECRET_REF },
+    })
+    expect(created.createdAt).toBeGreaterThan(0)
+    expect(created.updatedAt).toBe(created.createdAt)
+    expect(fixture.webui.explorerTables).toEqual(['tts__channels'])
 
     // Raw DB rows must contain ONLY secret references, never plaintext secrets.
     const rawRows = await asTtsDb(fixture.kernel.root.db.kysely)
@@ -244,104 +252,119 @@ describe('plugin:tts migrations and zero-plaintext-secret database audit', () =>
     expect(rawRows[0]?.config_json).toContain(OPENAI_SECRET_REF)
     expect(rawRows[0]?.config_json).not.toContain(REAL_API_SECRET)
 
-    // Invalid kind violates SQLite CHECK constraint.
+    // Invalid kind, enabled, or revision violates SQLite CHECK constraints.
     await expect(
       sql`
         INSERT INTO tts__channels (id, name, kind, endpoint, format, enabled, config_json, revision, created_at, updated_at)
         VALUES ('bad', 'Bad', 'invalid-kind', '', 'wav', 1, '{}', 1, 1, 1)
       `.execute(fixture.kernel.root.db.kysely),
     ).rejects.toThrow()
+    await expect(
+      sql`
+        INSERT INTO tts__channels (id, name, kind, endpoint, format, enabled, config_json, revision, created_at, updated_at)
+        VALUES ('bad-enabled', 'Bad Enabled', 'edge-tts', '', 'wav', 2, '{}', 1, 1, 1)
+      `.execute(fixture.kernel.root.db.kysely),
+    ).rejects.toThrow()
+    await expect(
+      sql`
+        INSERT INTO tts__channels (id, name, kind, endpoint, format, enabled, config_json, revision, created_at, updated_at)
+        VALUES ('bad-rev', 'Bad Rev', 'edge-tts', '', 'wav', 1, '{}', 0, 1, 1)
+      `.execute(fixture.kernel.root.db.kysely),
+    ).rejects.toThrow()
+
+    expect(() => TtsPluginConfig.parse({ unknownKey: true })).toThrow()
   })
 })
 
-describe('Owner RBAC, anti-masked credential exfiltration, and secret redaction', () => {
-  it('enforces owner-only authorization on write/test APIs and WebUI RPC handlers', async () => {
+describe('WebUI RPC contracts, hot webui rebind, optimistic CAS, anti-masked credential exfiltration, and secret redaction', () => {
+  it('declares owner/observer RPC access levels, wraps listChannels in { items }, enforces revision CAS, and hot-binds late-mounted webui', async () => {
     const fixture = await createSecurityFixture()
 
-    // Fail-closed: omitting `actor` MUST be rejected with 403 across all channel write & test APIs.
+    const created = await fixture.tts.createChannel({
+      id: 'ch-rbac',
+      name: 'RBAC Test',
+      kind: TtsChannelKind.EDGE_TTS,
+    })
+    expect(created.revision).toBe(1)
+    expect(created.createdAt).toBeGreaterThan(0)
+
+    const updated = await fixture.tts.updateChannel('ch-rbac', {
+      name: 'RBAC Renamed',
+      expectedRevision: 1,
+    })
+    expect(updated.revision).toBe(2)
+
+    // Stale expectedRevision fails cleanly with 409 TTS_CHANNEL_CONFLICT.
     await expect(
-      fixture.tts.createChannel({
-        id: 'ch-no-actor',
-        name: 'No Actor Test',
-        kind: TtsChannelKind.EDGE_TTS,
-      }),
+      fixture.tts.updateChannel('ch-rbac', { name: 'Stale Write', expectedRevision: 1 }),
     ).rejects.toMatchObject({
-      code: TtsErrorCode.SECURITY_FORBIDDEN,
-      httpStatus: HTTP_STATUS_FORBIDDEN,
+      code: TtsErrorCode.CHANNEL_CONFLICT,
+      httpStatus: HTTP_STATUS_CONFLICT,
     })
 
-    await expect(
-      fixture.tts.createChannel(
-        {
-          id: 'ch-rbac',
-          name: 'RBAC Test',
-          kind: TtsChannelKind.EDGE_TTS,
-        },
-        { role: TtsAccessRole.OBSERVER },
-      ),
-    ).rejects.toMatchObject({
-      code: TtsErrorCode.SECURITY_FORBIDDEN,
-      httpStatus: HTTP_STATUS_FORBIDDEN,
-    })
-
-    await fixture.tts.createChannel(
-      {
-        id: 'ch-rbac',
-        name: 'RBAC Test',
-        kind: TtsChannelKind.EDGE_TTS,
-      },
-      OWNER_ACTOR,
-    )
-
-    await expect(fixture.tts.setActiveChannel('ch-rbac')).rejects.toMatchObject({
-      code: TtsErrorCode.SECURITY_FORBIDDEN,
-      httpStatus: HTTP_STATUS_FORBIDDEN,
-    })
-
-    await expect(fixture.tts.updateChannel('ch-rbac', { name: 'Hijacked' })).rejects.toMatchObject({
-      code: TtsErrorCode.SECURITY_FORBIDDEN,
-      httpStatus: HTTP_STATUS_FORBIDDEN,
-    })
-
-    await expect(fixture.tts.deleteChannel('ch-rbac')).rejects.toMatchObject({
-      code: TtsErrorCode.SECURITY_FORBIDDEN,
-      httpStatus: HTTP_STATUS_FORBIDDEN,
-    })
-
-    await expect(fixture.tts.testChannel('ch-rbac', 'hello')).rejects.toMatchObject({
-      code: TtsErrorCode.SECURITY_FORBIDDEN,
-      httpStatus: HTTP_STATUS_FORBIDDEN,
-    })
-
-    await expect(
-      fixture.tts.setActiveChannel('ch-rbac', { role: TtsAccessRole.MEMBER }),
-    ).rejects.toMatchObject({ code: TtsErrorCode.SECURITY_FORBIDDEN })
-
-    await expect(
-      fixture.tts.testChannel('ch-rbac', 'hello', { role: TtsAccessRole.OBSERVER }),
-    ).rejects.toMatchObject({ code: TtsErrorCode.SECURITY_FORBIDDEN })
+    for (const ownerMethod of [
+      'tts/createChannel',
+      'tts/updateChannel',
+      'tts/deleteChannel',
+      'tts/setActiveChannel',
+      'tts/testChannel',
+      'tts/speak',
+      'tts/stopCurrent',
+      'tts/clearQueue',
+    ]) {
+      expect(fixture.webui.rpcs.get(ownerMethod)?.access).toBe('owner')
+    }
 
     const setActiveRpc = fixture.webui.rpcs.get('tts/setActiveChannel')
-    expect(setActiveRpc?.access).toBe('owner')
-    await expect(
-      setActiveRpc?.handler({ channelId: 'ch-rbac' }, { principal: { role: 'observer' } }),
-    ).rejects.toMatchObject({ code: TtsErrorCode.SECURITY_FORBIDDEN })
-
-    const ownerResult = await setActiveRpc?.handler(
-      { channelId: 'ch-rbac' },
-      { principal: { role: 'owner' } },
-    )
+    const ownerResult = await setActiveRpc?.handler({ channelId: 'ch-rbac' })
     expect(ownerResult).toEqual({ ok: true })
     expect(fixture.tts.getActiveChannelId()).toBe('ch-rbac')
 
     // Null disables global TTS cleanly.
-    await setActiveRpc?.handler({ channelId: null }, { principal: { role: 'owner' } })
+    await setActiveRpc?.handler({ channelId: null })
     expect(fixture.tts.getActiveChannelId()).toBeNull()
 
     const listRpc = fixture.webui.rpcs.get('tts/listChannels')
     expect(listRpc?.access).toBe('observer')
-    const listed = (await listRpc?.handler({}, { principal: { role: 'observer' } })) as unknown[]
-    expect(listed).toHaveLength(1)
+    const listed = (await listRpc?.handler({})) as { readonly items: readonly unknown[] }
+    expect(listed.items).toHaveLength(1)
+
+    // Late-mounted / reloaded webui automatically rebinds all 10 RPCs and Data Explorer table.
+    const lateTempDir = await mkdtemp(path.join(os.tmpdir(), TEMP_DIR_PREFIX))
+    const lateKernel = createKernel({
+      rootDir: lateTempDir,
+      logDestination: SILENT_LOG_DESTINATION,
+    })
+    try {
+      class LateConfig extends StubSecConfigService {
+        constructor(ctx: Context) {
+          super(ctx, new Map())
+        }
+      }
+      let lateWebui!: CaptureWebuiService
+      class LateWebui extends CaptureWebuiService {
+        constructor(ctx: Context) {
+          super(ctx)
+          lateWebui = this
+        }
+      }
+      await lateKernel.mountRootChild(RootChildGroup.CONTROL_PLANE, LateConfig)
+      await lateKernel.mountRootChild(RootChildGroup.DATABASE, DatabaseService)
+      await lateKernel.mountRootChild(
+        RootChildGroup.BUSINESS,
+        createTtsPlugin({ rootDir: lateTempDir }),
+        { cacheDir: 'cache' },
+      )
+      const webuiFiber = await lateKernel.mountRootChild(RootChildGroup.CONTROL_PLANE, LateWebui)
+      expect(lateWebui.rpcs.size).toBe(10)
+      expect(lateWebui.explorerTables).toEqual(['tts__channels'])
+      await webuiFiber.dispose()
+      expect(lateWebui.rpcs.size).toBe(0)
+      expect(lateWebui.explorerTables).toEqual([])
+    } finally {
+      await lateKernel.shutdown()
+      await rm(lateTempDir, { recursive: true, force: true })
+    }
   })
 
   it('blocks plaintext secrets, masked placeholders, and unconfirmed origin changes', async () => {
@@ -364,94 +387,70 @@ describe('Owner RBAC, anti-masked credential exfiltration, and secret redaction'
 
     // 1. Plaintext API key blocked at creation
     await expect(
-      fixture.tts.createChannel(
-        {
-          id: 'plain-key',
-          name: 'Plaintext Key',
-          kind: TtsChannelKind.OPENAI_SPEECH,
-          config: { apiKey: REAL_API_SECRET },
-        },
-        OWNER_ACTOR,
-      ),
+      fixture.tts.createChannel({
+        id: 'plain-key',
+        name: 'Plaintext Key',
+        kind: TtsChannelKind.OPENAI_SPEECH,
+        config: { apiKey: REAL_API_SECRET },
+      }),
     ).rejects.toMatchObject({ code: TtsErrorCode.PLAINTEXT_SECRET_FORBIDDEN })
 
     // 2. Masked placeholders blocked from storage
     for (const masked of ['***', '[REDACTED]', 'Bearer ***', '••••••']) {
       await expect(
-        fixture.tts.createChannel(
-          {
-            id: 'masked-key',
-            name: 'Masked Key',
-            kind: TtsChannelKind.OPENAI_SPEECH,
-            config: { apiKey: masked },
-          },
-          OWNER_ACTOR,
-        ),
+        fixture.tts.createChannel({
+          id: 'masked-key',
+          name: 'Masked Key',
+          kind: TtsChannelKind.OPENAI_SPEECH,
+          config: { apiKey: masked },
+        }),
       ).rejects.toMatchObject({ code: TtsErrorCode.CREDENTIAL_LEAK_BLOCKED })
     }
 
     // 3. Valid secret reference accepted; origin change reusing same secret blocked until confirmed or rotated
-    await fixture.tts.createChannel(
-      {
-        id: 'oa-sec',
-        name: 'OpenAI Secured',
-        kind: TtsChannelKind.OPENAI_SPEECH,
-        endpoint: 'https://api.openai.com/v1/audio/speech',
-        config: { apiKey: OPENAI_SECRET_REF },
-      },
-      OWNER_ACTOR,
-    )
+    await fixture.tts.createChannel({
+      id: 'oa-sec',
+      name: 'OpenAI Secured',
+      kind: TtsChannelKind.OPENAI_SPEECH,
+      endpoint: 'https://api.openai.com/v1/audio/speech',
+      config: { apiKey: OPENAI_SECRET_REF },
+    })
 
     await expect(
-      fixture.tts.updateChannel(
-        'oa-sec',
-        {
-          endpoint: 'https://attacker.example.com/v1/audio/speech',
-        },
-        OWNER_ACTOR,
-      ),
+      fixture.tts.updateChannel('oa-sec', {
+        endpoint: 'https://attacker.example.com/v1/audio/speech',
+      }),
     ).rejects.toMatchObject({ code: TtsErrorCode.CREDENTIAL_LEAK_BLOCKED })
 
     // Same-origin path update succeeds without extra confirmation
-    const sameOriginUpdated = await fixture.tts.updateChannel(
-      'oa-sec',
-      {
-        endpoint: 'https://api.openai.com/v2/audio/speech',
-      },
-      OWNER_ACTOR,
-    )
+    const sameOriginUpdated = await fixture.tts.updateChannel('oa-sec', {
+      endpoint: 'https://api.openai.com/v2/audio/speech',
+    })
     expect(sameOriginUpdated.revision).toBe(2)
 
     // Explicit confirmation allows origin change
-    const confirmedUpdated = await fixture.tts.updateChannel(
-      'oa-sec',
-      {
-        endpoint: 'https://proxy.example.com/v1/audio/speech',
-        isOriginChangeConfirmed: true,
-      },
-      OWNER_ACTOR,
-    )
+    const confirmedUpdated = await fixture.tts.updateChannel('oa-sec', {
+      endpoint: 'https://proxy.example.com/v1/audio/speech',
+      isOriginChangeConfirmed: true,
+    })
     expect(confirmedUpdated.revision).toBe(3)
 
     // 4. testChannel redacts plaintext secret from upstream error responses
-    const testResult = await fixture.tts.testChannel('oa-sec', 'test', OWNER_ACTOR)
+    const testResult = await fixture.tts.testChannel('oa-sec', 'test')
     expect(testResult.ok).toBe(false)
     expect(testResult.error).toBeDefined()
     expect(testResult.error).not.toContain(REAL_API_SECRET)
     expect(outboundFetchCount).toBe(1)
 
     // 5. Masked value stored in secret vault must NEVER be sent upstream
-    await fixture.tts.createChannel(
-      {
-        id: 'masked-runtime',
-        name: 'Masked Vault Value',
-        kind: TtsChannelKind.OPENAI_SPEECH,
-        endpoint: 'https://api.openai.com/v1/audio/speech',
-        config: { apiKey: MASKED_SECRET_REF },
-      },
-      OWNER_ACTOR,
-    )
-    const maskedAttempt = await fixture.tts.testChannel('masked-runtime', 'test', OWNER_ACTOR)
+    await fixture.tts.createChannel({
+      id: 'masked-runtime',
+      name: 'Masked Vault Value',
+      kind: TtsChannelKind.OPENAI_SPEECH,
+      endpoint: 'https://api.openai.com/v1/audio/speech',
+      config: { apiKey: MASKED_SECRET_REF },
+    })
+    const maskedAttempt = await fixture.tts.testChannel('masked-runtime', 'test')
     expect(maskedAttempt.ok).toBe(false)
     expect(maskedAttempt.error).toContain('masked placeholder')
     expect(outboundFetchCount).toBe(1)
@@ -509,40 +508,31 @@ describe('SSRF protection across schemes, metadata IPs, private networks, DNS, a
     const fixture = await createSecurityFixture()
 
     // Loopback GPT-SoVITS allowed by default
-    const localSovits = await fixture.tts.createChannel(
-      {
-        id: 'sovits-loopback',
-        name: 'Local SoVITS',
-        kind: TtsChannelKind.GPT_SOVITS,
-        endpoint: 'http://127.0.0.1:9880/tts',
-      },
-      OWNER_ACTOR,
-    )
+    const localSovits = await fixture.tts.createChannel({
+      id: 'sovits-loopback',
+      name: 'Local SoVITS',
+      kind: TtsChannelKind.GPT_SOVITS,
+      endpoint: 'http://127.0.0.1:9880/tts',
+    })
     expect(localSovits.endpoint).toBe('http://127.0.0.1:9880/tts')
 
     // Cloud metadata & private LAN SSRF blocked for GPT-SoVITS
     await expect(
-      fixture.tts.createChannel(
-        {
-          id: 'sovits-imds',
-          name: 'Bad SoVITS IMDS',
-          kind: TtsChannelKind.GPT_SOVITS,
-          endpoint: 'http://169.254.169.254/tts',
-        },
-        OWNER_ACTOR,
-      ),
+      fixture.tts.createChannel({
+        id: 'sovits-imds',
+        name: 'Bad SoVITS IMDS',
+        kind: TtsChannelKind.GPT_SOVITS,
+        endpoint: 'http://169.254.169.254/tts',
+      }),
     ).rejects.toMatchObject({ code: TtsErrorCode.SSRF_BLOCKED })
 
     await expect(
-      fixture.tts.createChannel(
-        {
-          id: 'sovits-lan',
-          name: 'Bad SoVITS LAN',
-          kind: TtsChannelKind.GPT_SOVITS,
-          endpoint: 'http://10.0.0.8:9880/tts',
-        },
-        OWNER_ACTOR,
-      ),
+      fixture.tts.createChannel({
+        id: 'sovits-lan',
+        name: 'Bad SoVITS LAN',
+        kind: TtsChannelKind.GPT_SOVITS,
+        endpoint: 'http://10.0.0.8:9880/tts',
+      }),
     ).rejects.toMatchObject({ code: TtsErrorCode.SSRF_BLOCKED })
   })
 
@@ -628,20 +618,17 @@ describe('SSRF protection across schemes, metadata IPs, private networks, DNS, a
           }),
       },
     })
-    await fixture.tts.createChannel(
-      {
-        id: 'tmpl-json-url',
-        name: 'JSON URL SSRF Test',
-        kind: TtsChannelKind.HTTP_TEMPLATE,
-        endpoint: 'https://api.example.com/tts',
-        config: {
-          responseMode: HttpTemplateResponseMode.JSON_URL,
-          responseAudioPath: 'audioUrl',
-        },
+    await fixture.tts.createChannel({
+      id: 'tmpl-json-url',
+      name: 'JSON URL SSRF Test',
+      kind: TtsChannelKind.HTTP_TEMPLATE,
+      endpoint: 'https://api.example.com/tts',
+      config: {
+        responseMode: HttpTemplateResponseMode.JSON_URL,
+        responseAudioPath: 'audioUrl',
       },
-      OWNER_ACTOR,
-    )
-    const testOutcome = await fixture.tts.testChannel('tmpl-json-url', 'hello', OWNER_ACTOR)
+    })
+    const testOutcome = await fixture.tts.testChannel('tmpl-json-url', 'hello')
     expect(testOutcome.ok).toBe(false)
     expect(testOutcome.error).toContain('forbidden metadata')
   })
@@ -769,20 +756,17 @@ describe('SSRF protection across schemes, metadata IPs, private networks, DNS, a
         },
       },
     })
-    await fixture.tts.createChannel(
-      {
-        id: 'tmpl-loopback-pivot',
-        name: 'JSON URL Loopback Pivot Test',
-        kind: TtsChannelKind.HTTP_TEMPLATE,
-        endpoint: 'https://remote-tts.example/api',
-        config: {
-          responseMode: HttpTemplateResponseMode.JSON_URL,
-          responseAudioPath: 'audioUrl',
-        },
+    await fixture.tts.createChannel({
+      id: 'tmpl-loopback-pivot',
+      name: 'JSON URL Loopback Pivot Test',
+      kind: TtsChannelKind.HTTP_TEMPLATE,
+      endpoint: 'https://remote-tts.example/api',
+      config: {
+        responseMode: HttpTemplateResponseMode.JSON_URL,
+        responseAudioPath: 'audioUrl',
       },
-      OWNER_ACTOR,
-    )
-    const pivotOutcome = await fixture.tts.testChannel('tmpl-loopback-pivot', 'hello', OWNER_ACTOR)
+    })
+    const pivotOutcome = await fixture.tts.testChannel('tmpl-loopback-pivot', 'hello')
     expect(pivotOutcome.ok).toBe(false)
     expect(isLoopbackPivoted).toBe(false)
   })

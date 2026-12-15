@@ -7,15 +7,18 @@ import {
   type DatabaseSchema,
   type DatabaseService,
   DbDialect,
+  getDialectColumnTypes,
   type PluginMigrationContext,
   type PluginMigrationDefinition,
 } from '@elysia-ai/database'
 import type { Kysely } from 'kysely'
 import {
+  createTtsError,
   TTS_PLUGIN_SHORT_NAME,
   type TtsAudioFormat,
   type TtsChannelKind,
   type TtsChannelRecord,
+  TtsErrorCode,
 } from './config.ts'
 
 /** Canonical plugin migration version creating the `tts__channels` table. */
@@ -54,15 +57,6 @@ export interface TtsDatabaseSchema {
   tts__channels: TtsChannelsTable
 }
 
-interface DialectSqlTypes {
-  readonly bigInt: string
-}
-
-const DIALECT_SQL_TYPES: Readonly<Record<DbDialect, DialectSqlTypes>> = {
-  [DbDialect.SQLITE]: { bigInt: 'INTEGER' },
-  [DbDialect.POSTGRES]: { bigInt: 'BIGINT' },
-}
-
 /**
  * Build ordered DDL statements creating `tts__channels` and its lookup index
  * for the requested SQL dialect (`sqlite` or `postgres`) with zero cross-domain foreign keys.
@@ -71,7 +65,7 @@ const DIALECT_SQL_TYPES: Readonly<Record<DbDialect, DialectSqlTypes>> = {
  * @returns Ordered DDL statements ready for execution through {@link PluginMigrationContext}.
  */
 export function buildTtsDdlStatements(dialect: DbDialect): readonly string[] {
-  const types = DIALECT_SQL_TYPES[dialect]
+  const types = getDialectColumnTypes(dialect)
   return [
     `CREATE TABLE IF NOT EXISTS tts__channels (
       id          TEXT PRIMARY KEY,
@@ -79,9 +73,9 @@ export function buildTtsDdlStatements(dialect: DbDialect): readonly string[] {
       kind        TEXT NOT NULL CHECK (kind IN ('openai-speech', 'gpt-sovits', 'http-template', 'edge-tts')),
       endpoint    TEXT NOT NULL DEFAULT '',
       format      TEXT NOT NULL DEFAULT 'wav' CHECK (format IN ('mp3', 'wav', 'ogg')),
-      enabled     INTEGER NOT NULL DEFAULT 1,
-      config_json TEXT NOT NULL DEFAULT '${EMPTY_JSON_OBJECT}',
-      revision    INTEGER NOT NULL DEFAULT ${String(INITIAL_CHANNEL_REVISION)},
+      enabled     ${types.intBool} NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+      config_json ${types.json} NOT NULL DEFAULT '${EMPTY_JSON_OBJECT}'${types.jsonDefaultSuffix},
+      revision    INTEGER NOT NULL DEFAULT ${String(INITIAL_CHANNEL_REVISION)} CHECK (revision >= 1),
       created_at  ${types.bigInt} NOT NULL,
       updated_at  ${types.bigInt} NOT NULL
     )`,
@@ -122,6 +116,10 @@ export function asTtsDb(db: Kysely<DatabaseSchema>): Kysely<TtsDatabaseSchema> {
   return db as unknown as Kysely<TtsDatabaseSchema>
 }
 
+function normalizeStoredConfigJson(rawConfigJson: unknown): string {
+  return typeof rawConfigJson === 'string' ? rawConfigJson : JSON.stringify(rawConfigJson)
+}
+
 /**
  * Convert a raw `tts__channels` database row into an immutable {@link TtsChannelRecord}.
  *
@@ -135,10 +133,11 @@ export function mapChannelRowToRecord(row: TtsChannelsTable): TtsChannelRecord {
     kind: row.kind,
     endpoint: row.endpoint,
     format: row.format,
-    enabled: row.enabled !== 0,
-    configJson: row.config_json,
-    revision: row.revision,
-    updatedAt: row.updated_at,
+    enabled: Number(row.enabled) !== 0,
+    configJson: normalizeStoredConfigJson(row.config_json),
+    revision: Number(row.revision),
+    createdAt: Number(row.created_at),
+    updatedAt: Number(row.updated_at),
   })
 }
 
@@ -157,7 +156,7 @@ export interface InsertTtsChannelRowInput {
 }
 
 /**
- * Persisted row fields required to update an existing `tts__channels` entry.
+ * Persisted row fields required to update an existing `tts__channels` entry with optimistic CAS.
  */
 export interface UpdateTtsChannelRowInput {
   readonly id: string
@@ -167,6 +166,7 @@ export interface UpdateTtsChannelRowInput {
   readonly format: TtsAudioFormat
   readonly isEnabled: boolean
   readonly configJson: string
+  readonly expectedRevision: number
   readonly nextRevision: number
   readonly updatedAt: number
 }
@@ -240,10 +240,13 @@ export async function insertTtsChannelRow(
 }
 
 /**
- * Update an existing `tts__channels` row atomically with an incremented revision counter.
+ * Update an existing `tts__channels` row atomically using optimistic CAS on `revision`.
+ *
+ * Throws `TTS_CHANNEL_CONFLICT` (HTTP 409) when the channel still exists but its persisted
+ * `revision` no longer matches `input.expectedRevision`.
  *
  * @param dbService - Active `ctx.db` service.
- * @param input - Validated, secret-safe channel fields and incremented revision.
+ * @param input - Validated, secret-safe channel fields with expected and next revisions.
  * @returns Updated {@link TtsChannelRecord}, or `null` if the channel no longer exists.
  */
 export async function updateTtsChannelRow(
@@ -265,8 +268,27 @@ export async function updateTtsChannelRow(
         updated_at: input.updatedAt,
       })
       .where('id', '=', input.id)
+      .where('revision', '=', input.expectedRevision)
       .executeTakeFirst()
-    if (Number(result.numUpdatedRows) === 0) return null
+    if (Number(result.numUpdatedRows) === 0) {
+      const current = await trx
+        .selectFrom('tts__channels')
+        .select(['revision'])
+        .where('id', '=', input.id)
+        .executeTakeFirst()
+      if (current !== undefined) {
+        throw createTtsError({
+          code: TtsErrorCode.CHANNEL_CONFLICT,
+          message: `TTS channel "${input.id}" revision conflict (expected ${String(input.expectedRevision)}, actual ${String(current.revision)})`,
+          details: {
+            channelId: input.id,
+            expectedRevision: input.expectedRevision,
+            actualRevision: Number(current.revision),
+          },
+        })
+      }
+      return null
+    }
 
     const updated = await trx
       .selectFrom('tts__channels')

@@ -34,7 +34,6 @@ import {
   HttpTemplateResponseMode,
   TTS_EVENT_UTTERANCE_ENDED,
   TTS_EVENT_UTTERANCE_STARTED,
-  TtsAccessRole,
   TtsAudioFormat,
   TtsChannelKind,
   type TtsDriver,
@@ -49,7 +48,6 @@ import {
   type WebuiTtsSeam,
 } from '../src/index.ts'
 
-const OWNER_ACTOR = Object.freeze({ role: TtsAccessRole.OWNER, actorId: 'test-owner' })
 const FAST_WATCHDOG_MS = 80
 const FAST_RETRY_BASE_MS = 10
 const FAST_RETRY_MAX_MS = 40
@@ -192,7 +190,7 @@ class StubAudioService extends Service implements AudioServiceSeam {
     }
   }
 
-  async stop(channel: 'music' | 'voice' | 'tts'): Promise<void> {
+  async stop(channel: 'music' | 'voice'): Promise<void> {
     this.stoppedChannels.push(channel)
     this.timeline.push(`stop-start:${channel}`)
     if (this.stopDelayMs > 0) {
@@ -394,17 +392,14 @@ describe('TtsPlaybackPipeline parallel prefetch, ordering, cache hits, and barge
     const harness = await createTtsHarness({
       runtimeOptions: { driverOverrides: { [TtsChannelKind.OPENAI_SPEECH]: controllableDriver } },
     })
-    await harness.tts.createChannel(
-      {
-        id: 'openai-main',
-        name: 'OpenAI Main',
-        kind: TtsChannelKind.OPENAI_SPEECH,
-        format: TtsAudioFormat.WAV,
-        config: { voice: 'alloy' },
-      },
-      OWNER_ACTOR,
-    )
-    await harness.tts.setActiveChannel('openai-main', OWNER_ACTOR)
+    await harness.tts.createChannel({
+      id: 'openai-main',
+      name: 'OpenAI Main',
+      kind: TtsChannelKind.OPENAI_SPEECH,
+      format: TtsAudioFormat.WAV,
+      config: { voice: 'alloy' },
+    })
+    await harness.tts.setActiveChannel('openai-main')
 
     const result = await harness.tts.speak({ text: '第一句。第二句。第三句。第四句。' })
     expect(result.queuedSentences).toBe(4)
@@ -512,17 +507,14 @@ describe('TtsPlaybackPipeline parallel prefetch, ordering, cache hits, and barge
     const harness = await createTtsHarness({
       runtimeOptions: { driverOverrides: { [TtsChannelKind.OPENAI_SPEECH]: abortableDriver } },
     })
-    await harness.tts.createChannel(
-      {
-        id: 'openai-barge',
-        name: 'OpenAI Barge',
-        kind: TtsChannelKind.OPENAI_SPEECH,
-        format: TtsAudioFormat.WAV,
-        config: { voice: 'alloy' },
-      },
-      OWNER_ACTOR,
-    )
-    await harness.tts.setActiveChannel('openai-barge', OWNER_ACTOR)
+    await harness.tts.createChannel({
+      id: 'openai-barge',
+      name: 'OpenAI Barge',
+      kind: TtsChannelKind.OPENAI_SPEECH,
+      format: TtsAudioFormat.WAV,
+      config: { voice: 'alloy' },
+    })
+    await harness.tts.setActiveChannel('openai-barge')
 
     const oldUtterance = await harness.tts.speak({ text: '旧第一句。旧第二句。旧第三句。' })
     await waitForCondition(
@@ -567,17 +559,14 @@ describe('TtsPlaybackPipeline parallel prefetch, ordering, cache hits, and barge
     const harness = await createTtsHarness({
       runtimeOptions: { driverOverrides: { [TtsChannelKind.OPENAI_SPEECH]: simpleDriver } },
     })
-    await harness.tts.createChannel(
-      {
-        id: 'prio',
-        name: 'Priority Channel',
-        kind: TtsChannelKind.OPENAI_SPEECH,
-        format: TtsAudioFormat.WAV,
-        config: { voice: 'alloy' },
-      },
-      OWNER_ACTOR,
-    )
-    await harness.tts.setActiveChannel('prio', OWNER_ACTOR)
+    await harness.tts.createChannel({
+      id: 'prio',
+      name: 'Priority Channel',
+      kind: TtsChannelKind.OPENAI_SPEECH,
+      format: TtsAudioFormat.WAV,
+      config: { voice: 'alloy' },
+    })
+    await harness.tts.setActiveChannel('prio')
 
     await harness.tts.speak({ text: '当前播放。' })
     await waitForCondition(() => harness.audio.played.length === 1, 'initial utterance starts')
@@ -618,17 +607,14 @@ describe('TtsPlaybackPipeline parallel prefetch, ordering, cache hits, and barge
       stopDelayMs: ASYNC_STOP_DELAY_MS,
       runtimeOptions: { driverOverrides: { [TtsChannelKind.OPENAI_SPEECH]: simpleDriver } },
     })
-    await harness.tts.createChannel(
-      {
-        id: 'stop-order',
-        name: 'Stop Order Channel',
-        kind: TtsChannelKind.OPENAI_SPEECH,
-        format: TtsAudioFormat.WAV,
-        config: { voice: 'alloy' },
-      },
-      OWNER_ACTOR,
-    )
-    await harness.tts.setActiveChannel('stop-order', OWNER_ACTOR)
+    await harness.tts.createChannel({
+      id: 'stop-order',
+      name: 'Stop Order Channel',
+      kind: TtsChannelKind.OPENAI_SPEECH,
+      format: TtsAudioFormat.WAV,
+      config: { voice: 'alloy' },
+    })
+    await harness.tts.setActiveChannel('stop-order')
 
     await harness.tts.speak({ text: 'Utterance A.' })
     await waitForCondition(() => harness.audio.played.length === 1, 'Utterance A playing')
@@ -699,16 +685,13 @@ describe('All 4 standardized TTS drivers end-to-end (HTTP + WebSocket)', () => {
     })
 
     // 1. openai-speech
-    await harness.tts.createChannel(
-      {
-        id: 'oa',
-        name: 'OpenAI',
-        kind: TtsChannelKind.OPENAI_SPEECH,
-        format: TtsAudioFormat.OGG,
-        config: { model: 'gpt-4o-mini-tts', voice: 'nova', apiKey: OPENAI_SECRET_REF },
-      },
-      OWNER_ACTOR,
-    )
+    await harness.tts.createChannel({
+      id: 'oa',
+      name: 'OpenAI',
+      kind: TtsChannelKind.OPENAI_SPEECH,
+      format: TtsAudioFormat.OGG,
+      config: { model: 'gpt-4o-mini-tts', voice: 'nova', apiKey: OPENAI_SECRET_REF },
+    })
     await harness.tts.speak({
       channelId: 'oa',
       text: '你好。',
@@ -731,24 +714,21 @@ describe('All 4 standardized TTS drivers end-to-end (HTTP + WebSocket)', () => {
     })
 
     // 2. gpt-sovits against real local HTTP server on dynamic port 0
-    await harness.tts.createChannel(
-      {
-        id: 'sovits',
-        name: 'Local SoVITS',
-        kind: TtsChannelKind.GPT_SOVITS,
-        endpoint: `http://${LOOPBACK_HOST}:${String(localGptServer.port)}/tts`,
-        format: TtsAudioFormat.WAV,
-        config: {
-          voice: 'elysia',
-          textLang: 'zh',
-          refAudioPath: '/refs/neutral.wav',
-          emotionPresets: {
-            happy: { refAudioPath: '/refs/happy.wav', promptText: '太开心啦', promptLang: 'zh' },
-          },
+    await harness.tts.createChannel({
+      id: 'sovits',
+      name: 'Local SoVITS',
+      kind: TtsChannelKind.GPT_SOVITS,
+      endpoint: `http://${LOOPBACK_HOST}:${String(localGptServer.port)}/tts`,
+      format: TtsAudioFormat.WAV,
+      config: {
+        voice: 'elysia',
+        textLang: 'zh',
+        refAudioPath: '/refs/neutral.wav',
+        emotionPresets: {
+          happy: { refAudioPath: '/refs/happy.wav', promptText: '太开心啦', promptLang: 'zh' },
         },
       },
-      OWNER_ACTOR,
-    )
+    })
     await harness.tts.speak({ channelId: 'sovits', text: '欢迎光临！', emotion: 'happy' })
     await harness.tts.waitForIdle()
 
@@ -762,29 +742,26 @@ describe('All 4 standardized TTS drivers end-to-end (HTTP + WebSocket)', () => {
     })
 
     // 3. http-template with JSON template interpolation & json-base64 extraction
-    await harness.tts.createChannel(
-      {
-        id: 'tmpl',
-        name: 'Custom JSON Template',
-        kind: TtsChannelKind.HTTP_TEMPLATE,
-        endpoint: 'https://template-b64.example.com/synth?voice={{voice}}',
-        format: TtsAudioFormat.WAV,
-        config: {
-          voice: 'alice',
-          headers: { 'X-Api-Key': CUSTOM_SECRET_REF },
-          bodyType: HttpTemplateBodyType.JSON,
-          bodyTemplate: {
-            text: '{{text}}',
-            speaker: '{{voice}}',
-            rate: '{{speed}}',
-            mood: '{{emotion}}',
-          },
-          responseMode: HttpTemplateResponseMode.JSON_BASE64,
-          responseAudioPath: 'data.audio',
+    await harness.tts.createChannel({
+      id: 'tmpl',
+      name: 'Custom JSON Template',
+      kind: TtsChannelKind.HTTP_TEMPLATE,
+      endpoint: 'https://template-b64.example.com/synth?voice={{voice}}',
+      format: TtsAudioFormat.WAV,
+      config: {
+        voice: 'alice',
+        headers: { 'X-Api-Key': CUSTOM_SECRET_REF },
+        bodyType: HttpTemplateBodyType.JSON,
+        bodyTemplate: {
+          text: '{{text}}',
+          speaker: '{{voice}}',
+          rate: '{{speed}}',
+          mood: '{{emotion}}',
         },
+        responseMode: HttpTemplateResponseMode.JSON_BASE64,
+        responseAudioPath: 'data.audio',
       },
-      OWNER_ACTOR,
-    )
+    })
     await harness.tts.speak({
       channelId: 'tmpl',
       text: '他说"你好"！',
@@ -829,17 +806,14 @@ describe('All 4 standardized TTS drivers end-to-end (HTTP + WebSocket)', () => {
     })
 
     const harness = await createTtsHarness({ isAudioAutoComplete: true })
-    await harness.tts.createChannel(
-      {
-        id: 'edge-local',
-        name: 'Edge Local WS',
-        kind: TtsChannelKind.EDGE_TTS,
-        endpoint: `ws://${LOOPBACK_HOST}:${String(address.port)}/edge`,
-        format: TtsAudioFormat.MP3,
-        config: { voice: 'zh-CN-XiaoxiaoNeural' },
-      },
-      OWNER_ACTOR,
-    )
+    await harness.tts.createChannel({
+      id: 'edge-local',
+      name: 'Edge Local WS',
+      kind: TtsChannelKind.EDGE_TTS,
+      endpoint: `ws://${LOOPBACK_HOST}:${String(address.port)}/edge`,
+      format: TtsAudioFormat.MP3,
+      config: { voice: 'zh-CN-XiaoxiaoNeural' },
+    })
 
     await harness.tts.speak({
       channelId: 'edge-local',
@@ -892,16 +866,13 @@ describe('All 4 standardized TTS drivers end-to-end (HTTP + WebSocket)', () => {
       },
     })
 
-    await harness.tts.createChannel(
-      {
-        id: 'edge-abort',
-        name: 'Edge Stall',
-        kind: TtsChannelKind.EDGE_TTS,
-        endpoint: `ws://${LOOPBACK_HOST}:${String(address.port)}/stall`,
-        format: TtsAudioFormat.MP3,
-      },
-      OWNER_ACTOR,
-    )
+    await harness.tts.createChannel({
+      id: 'edge-abort',
+      name: 'Edge Stall',
+      kind: TtsChannelKind.EDGE_TTS,
+      endpoint: `ws://${LOOPBACK_HOST}:${String(address.port)}/stall`,
+      format: TtsAudioFormat.MP3,
+    })
 
     const abortController = new AbortController()
     const stalled = await harness.tts.speak({
@@ -917,28 +888,25 @@ describe('All 4 standardized TTS drivers end-to-end (HTTP + WebSocket)', () => {
       { utteranceId: stalled.utteranceId, reason: TtsUtteranceEndReason.INTERRUPTED },
     ])
 
-    await harness.tts.createChannel(
-      {
-        id: 'form-ch',
-        name: 'Form Template',
-        kind: TtsChannelKind.HTTP_TEMPLATE,
-        endpoint: 'https://form.example.com/tts',
-        format: TtsAudioFormat.WAV,
-        config: {
-          voice: 'luna',
-          bodyType: HttpTemplateBodyType.FORM,
-          bodyTemplate: { msg: '{{text}}', spk: '{{voice}}' },
-        },
+    await harness.tts.createChannel({
+      id: 'form-ch',
+      name: 'Form Template',
+      kind: TtsChannelKind.HTTP_TEMPLATE,
+      endpoint: 'https://form.example.com/tts',
+      format: TtsAudioFormat.WAV,
+      config: {
+        voice: 'luna',
+        bodyType: HttpTemplateBodyType.FORM,
+        bodyTemplate: { msg: '{{text}}', spk: '{{voice}}' },
       },
-      OWNER_ACTOR,
-    )
-    await harness.tts.setActiveChannel('form-ch', OWNER_ACTOR)
+    })
+    await harness.tts.setActiveChannel('form-ch')
     await harness.tts.speak({ text: '表单测试。' })
     await harness.tts.waitForIdle()
     expect(receivedFormBodies[0]).toContain('spk=luna')
     expect(receivedFormBodies[0]).toContain('msg=')
 
-    expect(await harness.tts.deleteChannel('form-ch', OWNER_ACTOR)).toBe(true)
+    expect(await harness.tts.deleteChannel('form-ch')).toBe(true)
     expect(harness.tts.getActiveChannelId()).toBeNull()
   })
 
@@ -1059,17 +1027,14 @@ describe('All 4 standardized TTS drivers end-to-end (HTTP + WebSocket)', () => {
       )
 
       const stubAudio = cmdKernel.root.get('audio', true) as StubAudioService
-      await cmdKernel.root.tts.createChannel(
-        {
-          id: 'cmd-sovits',
-          name: 'Command SoVITS',
-          kind: TtsChannelKind.GPT_SOVITS,
-          endpoint: 'http://127.0.0.1:9880/tts',
-          format: TtsAudioFormat.WAV,
-        },
-        OWNER_ACTOR,
-      )
-      await cmdKernel.root.tts.setActiveChannel('cmd-sovits', OWNER_ACTOR)
+      await cmdKernel.root.tts.createChannel({
+        id: 'cmd-sovits',
+        name: 'Command SoVITS',
+        kind: TtsChannelKind.GPT_SOVITS,
+        endpoint: 'http://127.0.0.1:9880/tts',
+        format: TtsAudioFormat.WAV,
+      })
+      await cmdKernel.root.tts.setActiveChannel('cmd-sovits')
 
       const speakSpec = registeredCommands[0]
       expect(speakSpec).toBeDefined()
@@ -1140,16 +1105,13 @@ describe('Disconnect recovery, playback watchdog, Edge Sec-MS-GEC, and retry/ski
     const harness = await createTtsHarness({
       runtimeOptions: { driverOverrides: { [TtsChannelKind.OPENAI_SPEECH]: simpleDriver } },
     })
-    await harness.tts.createChannel(
-      {
-        id: 'disconnect-ch',
-        name: 'Disconnect Recovery',
-        kind: TtsChannelKind.OPENAI_SPEECH,
-        format: TtsAudioFormat.WAV,
-      },
-      OWNER_ACTOR,
-    )
-    await harness.tts.setActiveChannel('disconnect-ch', OWNER_ACTOR)
+    await harness.tts.createChannel({
+      id: 'disconnect-ch',
+      name: 'Disconnect Recovery',
+      kind: TtsChannelKind.OPENAI_SPEECH,
+      format: TtsAudioFormat.WAV,
+    })
+    await harness.tts.setActiveChannel('disconnect-ch')
 
     for (const state of ['error', 'reconnecting', 'stopped'] as const) {
       const brokenUtterance = await harness.tts.speak({ text: `断连场景 ${state}。第二句。` })
@@ -1201,16 +1163,13 @@ describe('Disconnect recovery, playback watchdog, Edge Sec-MS-GEC, and retry/ski
         maxSegmentPlaybackMs: FAST_WATCHDOG_MS,
       },
     })
-    await harness.tts.createChannel(
-      {
-        id: 'watchdog-ch',
-        name: 'Watchdog Channel',
-        kind: TtsChannelKind.OPENAI_SPEECH,
-        format: TtsAudioFormat.WAV,
-      },
-      OWNER_ACTOR,
-    )
-    await harness.tts.setActiveChannel('watchdog-ch', OWNER_ACTOR)
+    await harness.tts.createChannel({
+      id: 'watchdog-ch',
+      name: 'Watchdog Channel',
+      kind: TtsChannelKind.OPENAI_SPEECH,
+      format: TtsAudioFormat.WAV,
+    })
+    await harness.tts.setActiveChannel('watchdog-ch')
 
     // Sentence 1 hangs (no audio/ended ever emitted); watchdog must stop voice bus and advance to sentence 2.
     const utterance = await harness.tts.speak({ text: '卡死第一句。正常第二句。' })
@@ -1299,16 +1258,13 @@ describe('Disconnect recovery, playback watchdog, Edge Sec-MS-GEC, and retry/ski
       },
     })
 
-    await harness.tts.createChannel(
-      {
-        id: 'edge-default',
-        name: 'Default Microsoft Edge',
-        kind: TtsChannelKind.EDGE_TTS,
-        format: TtsAudioFormat.MP3,
-        config: { voice: 'zh-CN-XiaoxiaoNeural' },
-      },
-      OWNER_ACTOR,
-    )
+    await harness.tts.createChannel({
+      id: 'edge-default',
+      name: 'Default Microsoft Edge',
+      kind: TtsChannelKind.EDGE_TTS,
+      format: TtsAudioFormat.MP3,
+      config: { voice: 'zh-CN-XiaoxiaoNeural' },
+    })
     await harness.tts.speak({ channelId: 'edge-default', text: '测试令牌。' })
     await harness.tts.waitForIdle()
 
@@ -1319,16 +1275,13 @@ describe('Disconnect recovery, playback watchdog, Edge Sec-MS-GEC, and retry/ski
     expect(capturedHandshakes[0]?.headers?.Cookie).toMatch(MUID_COOKIE_PATTERN)
 
     // Explicit opt-out disables Sec-MS-GEC query params while keeping MUID cookie.
-    await harness.tts.createChannel(
-      {
-        id: 'edge-no-gec',
-        name: 'Edge Without GEC',
-        kind: TtsChannelKind.EDGE_TTS,
-        format: TtsAudioFormat.MP3,
-        config: { voice: 'zh-CN-XiaoxiaoNeural', shouldAttachSecMsGec: false },
-      },
-      OWNER_ACTOR,
-    )
+    await harness.tts.createChannel({
+      id: 'edge-no-gec',
+      name: 'Edge Without GEC',
+      kind: TtsChannelKind.EDGE_TTS,
+      format: TtsAudioFormat.MP3,
+      config: { voice: 'zh-CN-XiaoxiaoNeural', shouldAttachSecMsGec: false },
+    })
     await harness.tts.speak({ channelId: 'edge-no-gec', text: '关闭令牌。' })
     await harness.tts.waitForIdle()
 
@@ -1381,16 +1334,13 @@ describe('Disconnect recovery, playback watchdog, Edge Sec-MS-GEC, and retry/ski
         synthesisRetryMaxMs: FAST_RETRY_MAX_MS,
       },
     })
-    await harness.tts.createChannel(
-      {
-        id: 'retry-ch',
-        name: 'Retry Fault Tolerance',
-        kind: TtsChannelKind.OPENAI_SPEECH,
-        format: TtsAudioFormat.WAV,
-      },
-      OWNER_ACTOR,
-    )
-    await harness.tts.setActiveChannel('retry-ch', OWNER_ACTOR)
+    await harness.tts.createChannel({
+      id: 'retry-ch',
+      name: 'Retry Fault Tolerance',
+      kind: TtsChannelKind.OPENAI_SPEECH,
+      format: TtsAudioFormat.WAV,
+    })
+    await harness.tts.setActiveChannel('retry-ch')
 
     const partialResult = await harness.tts.speak({
       text: '第一句临时故障。第二句永久失败。第三句正常播完。',
@@ -1440,16 +1390,13 @@ describe('Disconnect recovery, playback watchdog, Edge Sec-MS-GEC, and retry/ski
         synthesisRetryMaxMs: LONG_RETRY_BASE_MS,
       },
     })
-    await backoffHarness.tts.createChannel(
-      {
-        id: 'backoff-abort-ch',
-        name: 'Backoff Abort Channel',
-        kind: TtsChannelKind.OPENAI_SPEECH,
-        format: TtsAudioFormat.WAV,
-      },
-      OWNER_ACTOR,
-    )
-    await backoffHarness.tts.setActiveChannel('backoff-abort-ch', OWNER_ACTOR)
+    await backoffHarness.tts.createChannel({
+      id: 'backoff-abort-ch',
+      name: 'Backoff Abort Channel',
+      kind: TtsChannelKind.OPENAI_SPEECH,
+      format: TtsAudioFormat.WAV,
+    })
+    await backoffHarness.tts.setActiveChannel('backoff-abort-ch')
 
     const abortController = new AbortController()
     const abortedUtterance = await backoffHarness.tts.speak({
@@ -1490,16 +1437,13 @@ describe('Disconnect recovery, playback watchdog, Edge Sec-MS-GEC, and retry/ski
         },
       },
     })
-    await dedupeHarness.tts.createChannel(
-      {
-        id: 'dedupe-ch',
-        name: 'Dedupe Channel',
-        kind: TtsChannelKind.OPENAI_SPEECH,
-        format: TtsAudioFormat.WAV,
-      },
-      OWNER_ACTOR,
-    )
-    await dedupeHarness.tts.setActiveChannel('dedupe-ch', OWNER_ACTOR)
+    await dedupeHarness.tts.createChannel({
+      id: 'dedupe-ch',
+      name: 'Dedupe Channel',
+      kind: TtsChannelKind.OPENAI_SPEECH,
+      format: TtsAudioFormat.WAV,
+    })
+    await dedupeHarness.tts.setActiveChannel('dedupe-ch')
 
     await dedupeHarness.tts.speak({ text: '重复句子。重复句子。' })
     await dedupeHarness.tts.waitForIdle()
@@ -1540,6 +1484,7 @@ describe('Disconnect recovery, playback watchdog, Edge Sec-MS-GEC, and retry/ski
           configJson: '{}',
           revision: 1,
           enabled: true,
+          createdAt: baseTimeMs,
           updatedAt: baseTimeMs,
         },
         parsedConfig: { voice: 'zh-CN-XiaoxiaoNeural', shouldAttachSecMsGec: true },
