@@ -168,6 +168,27 @@ describe('plugin-memory identity merge rebind failure surfacing and retry (R4-N1
       // Simulate plugin-memory becoming uninitialized during the merge callback window.
       ;(memoryPlugin as unknown as { isInitialized: boolean }).isInitialized = false
 
+      await expect(
+        (
+          memoryPlugin as unknown as {
+            handleIdentityUsersMerged: (event: unknown, logger: unknown) => Promise<void>
+          }
+        ).handleIdentityUsersMerged(
+          {
+            fromPlatform: 'bililive',
+            toPlatform: 'bililive-open',
+            mergedPairs: [
+              { fromUserId: oldUser.id, toUserId: newUser.id, platformUid: 'u-uninit-99' },
+            ],
+            timestamp: Date.now(),
+          },
+          firstKernel.root.logger('test'),
+        ),
+      ).rejects.toMatchObject({
+        code: 'MEMORY_NOT_INITIALIZED',
+        retryable: true,
+      })
+
       const migration = await identity.migratePlatformDomain({
         fromPlatform: 'bililive',
         toPlatform: 'bililive-open',

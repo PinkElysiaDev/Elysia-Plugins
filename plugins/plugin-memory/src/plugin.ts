@@ -90,6 +90,7 @@ export const MemoryPluginConfigSchema = z
       .default(DEFAULT_DREAM_SWEEP_INTERVAL_MS),
     shutdownDrainMs: z.number().int().min(0).default(DEFAULT_SHUTDOWN_DRAIN_MS),
   })
+  .strict()
   .prefault({})
 
 /** Resolved configuration inferred from {@link MemoryPluginConfigSchema}. */
@@ -602,6 +603,7 @@ export class MemoryPluginService extends Service {
         domain: ErrorDomain.AGENT,
         message: 'MemoryPluginService is not initialized; cannot rebind merged user memories',
         httpStatus: 503,
+        retryable: true,
       })
     }
     const nowMs = this.now()

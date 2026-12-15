@@ -229,8 +229,7 @@ function parseCursorPayloadSeq(payload: unknown): number | null {
 function readCursorSeqFromEvent(event: AgentEventRecord): number | null {
   if (
     event.type !== MEMORY_EXTRACTION_CURSOR_EVENT_TYPE ||
-    event.surface !== EventSurface.EPHEMERAL ||
-    event.ignorable !== 1
+    event.surface !== EventSurface.EPHEMERAL
   ) {
     return null
   }
@@ -252,7 +251,6 @@ async function queryLatestCursorFromDb(db: SessionDbHandle, sessionId: string): 
     .where('session_id', '=', sessionId)
     .where('type', '=', MEMORY_EXTRACTION_CURSOR_EVENT_TYPE)
     .where('surface', '=', EventSurface.EPHEMERAL)
-    .where('ignorable', '=', 1)
     .orderBy('seq', 'desc')
     .limit(1)
     .executeTakeFirst()
@@ -317,7 +315,6 @@ class EventBackedCursorStore implements ExtractionCursorStore {
       stepId: null,
       type: MEMORY_EXTRACTION_CURSOR_EVENT_TYPE,
       surface: EventSurface.EPHEMERAL,
-      ignorable: 1,
       payload: { lastExtractedSeq: targetSeq },
     })
     this.#setCachedCursor(sessionId, targetSeq)
@@ -353,8 +350,8 @@ class EventBackedCursorStore implements ExtractionCursorStore {
 }
 
 /**
- * Create a durable {@link ExtractionCursorStore} backed by ephemeral, ignorable checkpoint rows
- * (`type = 'memory.extraction_cursor'`, `surface = 'ephemeral'`, `ignorable = 1`) in `agent_events`.
+ * Create a durable {@link ExtractionCursorStore} backed by ephemeral checkpoint rows
+ * (`type = 'memory.extraction_cursor'`, `surface = 'ephemeral'`) in `agent_events`.
  *
  * Ensures process restarts resume from the last persisted extraction sequence instead of re-extracting
  * from `seq = 0`, while keeping cursor checkpoints invisible to model message projection and compaction.
@@ -435,33 +432,24 @@ export function createDbBackedCursorStore(
         return
       }
       const updatedAt = now()
-      await db.transaction(async (trx) => {
-        const memoryTrx = asMemoryDb(trx)
-        const existing = await memoryTrx
-          .selectFrom('memory__extraction_cursors')
-          .select(['last_extracted_seq'])
-          .where('session_id', '=', sessionId)
-          .executeTakeFirst()
-        if (existing) {
-          if (Number(existing.last_extracted_seq) < targetSeq) {
-            await memoryTrx
-              .updateTable('memory__extraction_cursors')
-              .set({ last_extracted_seq: targetSeq, updated_at: updatedAt })
-              .where('session_id', '=', sessionId)
-              .execute()
-          }
-          return
-        }
-        await memoryTrx
-          .insertInto('memory__extraction_cursors')
-          .values({
-            session_id: sessionId,
-            last_extracted_seq: targetSeq,
-            updated_at: updatedAt,
-          })
-          .execute()
-      })
-      setCache(sessionId, targetSeq)
+      await asMemoryDb(db.kysely)
+        .insertInto('memory__extraction_cursors')
+        .values({
+          session_id: sessionId,
+          last_extracted_seq: targetSeq,
+          updated_at: updatedAt,
+        })
+        .onConflict((oc) =>
+          oc
+            .column('session_id')
+            .doUpdateSet({
+              last_extracted_seq: targetSeq,
+              updated_at: updatedAt,
+            })
+            .where('memory__extraction_cursors.last_extracted_seq', '<', targetSeq),
+        )
+        .execute()
+      setCache(sessionId, Math.max(touchCache(sessionId) ?? 0, targetSeq))
     },
     clear(): void {
       cachedCursors.clear()
@@ -497,7 +485,7 @@ async function loadSessionEventsAfterSeq(
 }
 
 function isExtractableDialogueEvent(event: AgentEventRecord): boolean {
-  if (event.ignorable === 1 || event.surface !== EventSurface.APPEND) {
+  if (event.surface !== EventSurface.APPEND) {
     return false
   }
   return (

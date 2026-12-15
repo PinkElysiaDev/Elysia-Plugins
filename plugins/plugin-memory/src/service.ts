@@ -12,7 +12,6 @@ import {
   computeMemoryRecallScore,
   createMemoryError,
   DEFAULT_LIST_MEMORIES_LIMIT,
-  encodeMemoryContent,
   extractSearchTokens,
   generateUuidV7,
   type ListMemoriesQuery,
@@ -27,8 +26,6 @@ import {
   MemoryVisibility,
   mapMemoryRow,
   normalizeMemoryKeyText,
-  PRIVATE_VISIBILITY_PREFIX,
-  PUBLIC_VISIBILITY_PREFIX,
   resolveDefaultMemoryVisibility,
   resolveEffectiveMemoryAllowPrivate,
   type SessionDbHandle,
@@ -39,11 +36,7 @@ import {
   validateMemoryRequiredText,
   validateNamespaceCoordinate,
 } from '@elysia-ai/agent'
-import { MemoryNamespaceType } from '@elysia-ai/database'
 import { asMemoryDb } from './migrations.ts'
-
-const SQL_SUBSTR_START_INDEX = 1
-const SQL_SUBSTR_FN = 'substr'
 
 /** Construction options for {@link MemoryService}. */
 export interface MemoryServiceOptions {
@@ -122,7 +115,6 @@ export class MemoryService implements MemoryServiceApi {
     const cleanContent = validateMemoryRequiredText('content', input.content)
     const confidence = validateMemoryConfidence(input.confidence)
     const visibility = input.visibility ?? resolveDefaultMemoryVisibility(coord.type)
-    const storedContent = encodeMemoryContent(cleanContent, coord.type, visibility)
     const nowMs = input.createdAt ?? this.#now()
     const sourceSessionId = input.sourceSessionId ?? null
 
@@ -138,8 +130,7 @@ export class MemoryService implements MemoryServiceApi {
       if (existing) {
         return this.#updateMemoryRow(trx, existing, {
           title,
-          cleanContent,
-          storedContent,
+          content: cleanContent,
           visibility,
           confidence,
           sourceSessionId,
@@ -152,8 +143,7 @@ export class MemoryService implements MemoryServiceApi {
         coord,
         category,
         title,
-        cleanContent,
-        storedContent,
+        content: cleanContent,
         visibility,
         confidence,
         sourceSessionId,
@@ -218,35 +208,7 @@ export class MemoryService implements MemoryServiceApi {
       builder = builder.where('category', '=', validateMemoryCategory(query.category))
     }
     if (query.allowPrivate === true) return builder
-
-    return builder.where((eb) =>
-      eb.or([
-        eb.and([
-          eb('namespace_type', '=', MemoryNamespaceType.USER),
-          eb(
-            eb.fn<string>(SQL_SUBSTR_FN, [
-              'content',
-              eb.val(SQL_SUBSTR_START_INDEX),
-              eb.val(PUBLIC_VISIBILITY_PREFIX.length),
-            ]),
-            '=',
-            PUBLIC_VISIBILITY_PREFIX,
-          ),
-        ]),
-        eb.and([
-          eb('namespace_type', '!=', MemoryNamespaceType.USER),
-          eb(
-            eb.fn<string>(SQL_SUBSTR_FN, [
-              'content',
-              eb.val(SQL_SUBSTR_START_INDEX),
-              eb.val(PRIVATE_VISIBILITY_PREFIX.length),
-            ]),
-            '!=',
-            PRIVATE_VISIBILITY_PREFIX,
-          ),
-        ]),
-      ]),
-    )
+    return builder.where('visibility', '=', MemoryVisibility.PUBLIC)
   }
 
   async #fetchIsolatedCandidates(
@@ -284,30 +246,7 @@ export class MemoryService implements MemoryServiceApi {
       .where('namespace_id', '=', coord.id)
 
     if (!isPrivateAllowed) {
-      builder =
-        coord.type === MemoryNamespaceType.USER
-          ? builder.where((eb) =>
-              eb(
-                eb.fn<string>(SQL_SUBSTR_FN, [
-                  'content',
-                  eb.val(SQL_SUBSTR_START_INDEX),
-                  eb.val(PUBLIC_VISIBILITY_PREFIX.length),
-                ]),
-                '=',
-                PUBLIC_VISIBILITY_PREFIX,
-              ),
-            )
-          : builder.where((eb) =>
-              eb(
-                eb.fn<string>(SQL_SUBSTR_FN, [
-                  'content',
-                  eb.val(SQL_SUBSTR_START_INDEX),
-                  eb.val(PRIVATE_VISIBILITY_PREFIX.length),
-                ]),
-                '!=',
-                PRIVATE_VISIBILITY_PREFIX,
-              ),
-            )
+      builder = builder.where('visibility', '=', MemoryVisibility.PUBLIC)
     }
 
     return builder.orderBy('updated_at', 'desc').execute()
@@ -342,20 +281,18 @@ export class MemoryService implements MemoryServiceApi {
       }
     }
 
-    const sameCategoryRows = await memoryTrx
+    const samePartitionRows = await memoryTrx
       .selectFrom('memory__entries')
       .selectAll()
       .where('namespace_type', '=', params.coord.type)
       .where('namespace_id', '=', params.coord.id)
+      .where('visibility', '=', params.visibility)
       .where('category', '=', params.category)
       .execute()
 
-    for (const row of sameCategoryRows) {
+    for (const row of samePartitionRows) {
       const mapped = mapMemoryRow(row)
-      if (
-        mapped.visibility === params.visibility &&
-        normalizeMemoryKeyText(mapped.title) === params.normalizedTitle
-      ) {
+      if (normalizeMemoryKeyText(mapped.title) === params.normalizedTitle) {
         return mapped
       }
     }
@@ -367,8 +304,7 @@ export class MemoryService implements MemoryServiceApi {
     existing: AgentMemoryEntry,
     update: {
       readonly title: string
-      readonly cleanContent: string
-      readonly storedContent: string
+      readonly content: string
       readonly visibility: MemoryVisibility
       readonly confidence: number
       readonly sourceSessionId: string | null
@@ -380,7 +316,8 @@ export class MemoryService implements MemoryServiceApi {
       .updateTable('memory__entries')
       .set({
         title: update.title,
-        content: update.storedContent,
+        content: update.content,
+        visibility: update.visibility,
         confidence: update.confidence,
         source_session_id: resolvedSessionId,
         updated_at: update.updatedAt,
@@ -391,7 +328,7 @@ export class MemoryService implements MemoryServiceApi {
     return Object.freeze({
       ...existing,
       title: update.title,
-      content: update.cleanContent,
+      content: update.content,
       visibility: update.visibility,
       confidence: update.confidence,
       sourceSessionId: resolvedSessionId,
@@ -406,8 +343,7 @@ export class MemoryService implements MemoryServiceApi {
       readonly coord: MemoryNamespaceCoordinate
       readonly category: MemoryCategory
       readonly title: string
-      readonly cleanContent: string
-      readonly storedContent: string
+      readonly content: string
       readonly visibility: MemoryVisibility
       readonly confidence: number
       readonly sourceSessionId: string | null
@@ -422,7 +358,8 @@ export class MemoryService implements MemoryServiceApi {
         namespace_id: record.coord.id,
         category: record.category,
         title: record.title,
-        content: record.storedContent,
+        content: record.content,
+        visibility: record.visibility,
         confidence: record.confidence,
         source_session_id: record.sourceSessionId,
         last_recalled_at: null,
@@ -437,7 +374,7 @@ export class MemoryService implements MemoryServiceApi {
       namespaceId: record.coord.id,
       category: record.category,
       title: record.title,
-      content: record.cleanContent,
+      content: record.content,
       visibility: record.visibility,
       confidence: record.confidence,
       sourceSessionId: record.sourceSessionId,

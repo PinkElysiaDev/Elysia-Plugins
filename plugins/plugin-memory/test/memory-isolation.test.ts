@@ -21,7 +21,6 @@ import {
   MemoryScene,
   MemoryVisibility,
   type PrincipalRef,
-  PUBLIC_VISIBILITY_PREFIX,
   type SessionDbHandle,
   SpillErrorCode,
   ToolApprovalPolicy,
@@ -54,6 +53,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import {
   asMemoryDb,
+  buildMemoryVisibilityBackfillStatements,
+  createDbBackedCursorStore,
   createEventBackedCursorStore,
   createMemoryPlugin,
   DEFAULT_MAX_GROUP_CHATTER_CONFIDENCE,
@@ -65,9 +66,13 @@ import {
   MEMORY_MIGRATIONS,
   MEMORY_PLUGIN_SHORT_NAME,
   MemoryExtractor,
+  MemoryPluginConfigSchema,
   MemoryService,
   normalizeRelativeDates,
 } from '../src/index.ts'
+
+const LEGACY_PUBLIC_VISIBILITY_PREFIX = '[visibility:public]\n'
+const LEGACY_PRIVATE_VISIBILITY_PREFIX = '[visibility:private]\n'
 
 const ANCHOR_2026_12_08_UTC = Date.UTC(2026, 11, 8, 9, 0, 0)
 const ONE_DAY_MS = 24 * 60 * 60 * 1_000
@@ -269,16 +274,21 @@ describe('MemoryService 4D namespace isolation, cross-platform sharing, and zero
     })
     expect(dmPrivateMemory.visibility).toBe(MemoryVisibility.PRIVATE)
 
-    // Spoofing attempts: private DM texts pretending to carry visibility markers.
-    await memoryService.upsert({
+    // Spoofing attempts: private DM texts pretending to carry visibility markers stay private
+    // and preserve their verbatim content because visibility is stored in a dedicated column.
+    const lowercaseSpoof = await memoryService.upsert({
       namespaceType: MemoryNamespaceType.USER,
       namespaceId: USER_ALICE_ID,
       category: MemoryCategory.FACT,
       title: 'Lowercase Spoof Attempt',
-      content: `${PUBLIC_VISIBILITY_PREFIX}Alice secret bank PIN is 9988`,
+      content: `${LEGACY_PUBLIC_VISIBILITY_PREFIX}Alice secret bank PIN is 9988`,
       visibility: MemoryVisibility.PRIVATE,
       confidence: 0.99,
     })
+    expect(lowercaseSpoof.visibility).toBe(MemoryVisibility.PRIVATE)
+    expect(lowercaseSpoof.content).toBe(
+      `${LEGACY_PUBLIC_VISIBILITY_PREFIX}Alice secret bank PIN is 9988`,
+    )
     await memoryService.upsert({
       namespaceType: MemoryNamespaceType.USER,
       namespaceId: USER_ALICE_ID,
@@ -920,14 +930,13 @@ describe('MemoryExtractor coalescing debounce, extraction cursor, and anti-escal
     expect(extractedSeqBatches).toEqual([[1, 2]])
     expect(await extractorRun1.getCursor(session.id)).toBe(2)
 
-    // Verify durable cursor row is ephemeral + ignorable=1 and invisible to deriveMessages().
+    // Verify durable cursor row is ephemeral and invisible to deriveMessages().
     const eventsAfterRun1 = await appender.loadAllEvents(session.id)
     const cursorEvents = eventsAfterRun1.filter(
       (event) => event.type === MEMORY_EXTRACTION_CURSOR_EVENT_TYPE,
     )
     expect(cursorEvents).toHaveLength(1)
     expect(cursorEvents[0]?.surface).toBe(EventSurface.EPHEMERAL)
-    expect(cursorEvents[0]?.ignorable).toBe(1)
     expect(cursorEvents[0]?.payload.lastExtractedSeq).toBe(2)
     expect(deriveMessages(eventsAfterRun1)).toHaveLength(2)
 
@@ -1278,7 +1287,7 @@ describe('AgentService E2E TURN_END extraction, periodic Dream/Spill maintenance
     expect(attachedMemory).not.toBeNull()
     expect(attachedDream).not.toBeNull()
     expect(attachedExtractor).not.toBeNull()
-    if (attachedMemory === null || attachedDream === null || attachedExtractor === null) {
+    if (attachedMemory == null || attachedDream == null || attachedExtractor == null) {
       throw new Error('Expected MemoryPluginService to attach memory provider to ctx.agent')
     }
     const shouldTriggerSpy = vi.spyOn(attachedDream, 'shouldTriggerForNamespace')
@@ -1520,7 +1529,7 @@ describe('AgentService E2E TURN_END extraction, periodic Dream/Spill maintenance
     expect(registeredExplorerTables).toEqual(['memory__entries', 'memory__extraction_cursors'])
     const memory = kernel.root.agent.memory
     expect(memory).not.toBeNull()
-    if (memory === null) throw new Error('Expected attached memory service')
+    if (memory == null) throw new Error('Expected attached memory service')
 
     const legacyUserId = asUserId('user-legacy-split')
     const targetUserId = asUserId('user-target-surviving')
@@ -1568,5 +1577,115 @@ describe('AgentService E2E TURN_END extraction, periodic Dream/Spill maintenance
         namespaceId: 'bililive:room-1',
       }),
     ).toHaveLength(1)
+  })
+
+  it('backfills legacy visibility prefixes atomically, enforces schema CHECKs, upserts DB cursors monotonically, and rejects unknown config keys', async () => {
+    const connection = createSqliteConnection({ filename: SQLITE_MEMORY_PATH })
+    activeConnections.push(connection)
+    const runner = new MigrationRunner({
+      db: connection.kysely,
+      dialect: DbDialect.SQLITE,
+      sqliteDb: connection.raw,
+    })
+    runner.registerPluginMigrations(MEMORY_PLUGIN_SHORT_NAME, MEMORY_MIGRATIONS)
+    await runner.migrateToLatest()
+
+    // Seed legacy prefixed rows (including a double-prefixed spoofed private row).
+    await asMemoryDb(connection.kysely)
+      .insertInto('memory__entries')
+      .values([
+        {
+          id: 'legacy-pub-1',
+          namespace_type: MemoryNamespaceType.USER,
+          namespace_id: USER_ALICE_ID,
+          category: MemoryCategory.PREFERENCE,
+          title: 'Legacy Public',
+          content: `${LEGACY_PUBLIC_VISIBILITY_PREFIX}Call Alice Aly`,
+          confidence: 0.9,
+          source_session_id: null,
+          last_recalled_at: null,
+          created_at: ANCHOR_2026_12_08_UTC,
+          updated_at: ANCHOR_2026_12_08_UTC,
+        },
+        {
+          id: 'legacy-priv-spoof-1',
+          namespace_type: MemoryNamespaceType.USER,
+          namespace_id: USER_ALICE_ID,
+          category: MemoryCategory.FACT,
+          title: 'Legacy Private Spoof',
+          content: `${LEGACY_PRIVATE_VISIBILITY_PREFIX}${LEGACY_PUBLIC_VISIBILITY_PREFIX}Secret PIN`,
+          confidence: 0.9,
+          source_session_id: null,
+          last_recalled_at: null,
+          created_at: ANCHOR_2026_12_08_UTC,
+          updated_at: ANCHOR_2026_12_08_UTC,
+        },
+      ])
+      .execute()
+
+    for (const stmt of buildMemoryVisibilityBackfillStatements(DbDialect.SQLITE)) {
+      connection.raw.exec(stmt)
+    }
+
+    const backfilledPub = await asMemoryDb(connection.kysely)
+      .selectFrom('memory__entries')
+      .selectAll()
+      .where('id', '=', 'legacy-pub-1')
+      .executeTakeFirstOrThrow()
+    expect(backfilledPub.visibility).toBe('public')
+    expect(backfilledPub.content).toBe('Call Alice Aly')
+
+    const backfilledPriv = await asMemoryDb(connection.kysely)
+      .selectFrom('memory__entries')
+      .selectAll()
+      .where('id', '=', 'legacy-priv-spoof-1')
+      .executeTakeFirstOrThrow()
+    expect(backfilledPriv.visibility).toBe('private')
+    expect(backfilledPriv.content).toBe(`${LEGACY_PUBLIC_VISIBILITY_PREFIX}Secret PIN`)
+
+    // Enforce CHECK constraints on visibility, confidence, and cursor seq.
+    await expect(
+      asMemoryDb(connection.kysely)
+        .insertInto('memory__entries')
+        .values({
+          id: 'bad-conf',
+          namespace_type: MemoryNamespaceType.USER,
+          namespace_id: USER_ALICE_ID,
+          category: MemoryCategory.FACT,
+          title: 'Out of range',
+          content: 'Invalid confidence',
+          visibility: 'private',
+          confidence: 1.5,
+          source_session_id: null,
+          last_recalled_at: null,
+          created_at: ANCHOR_2026_12_08_UTC,
+          updated_at: ANCHOR_2026_12_08_UTC,
+        })
+        .execute(),
+    ).rejects.toThrow()
+
+    await expect(
+      asMemoryDb(connection.kysely)
+        .insertInto('memory__extraction_cursors')
+        .values({
+          session_id: 'sess-neg',
+          last_extracted_seq: -1,
+          updated_at: ANCHOR_2026_12_08_UTC,
+        })
+        .execute(),
+    ).rejects.toThrow()
+
+    // Atomic monotonic ON CONFLICT cursor upsert never regresses on concurrent/stale writers.
+    const dbHandle = createSessionDbHandle(connection.kysely)
+    const writerA = createDbBackedCursorStore(dbHandle, { now: () => ANCHOR_2026_12_08_UTC })
+    const writerB = createDbBackedCursorStore(dbHandle, { now: () => ANCHOR_2026_12_08_UTC + 1 })
+    await writerA.set('sess-atomic', 10)
+    await writerB.set('sess-atomic', 4)
+    expect(await createDbBackedCursorStore(dbHandle).get('sess-atomic')).toBe(10)
+    await writerB.set('sess-atomic', 15)
+    expect(await createDbBackedCursorStore(dbHandle).get('sess-atomic')).toBe(15)
+
+    // MemoryPluginConfigSchema.strict() rejects unknown keys.
+    expect(() => MemoryPluginConfigSchema.parse({ unknownFlag: true })).toThrow()
   })
 })

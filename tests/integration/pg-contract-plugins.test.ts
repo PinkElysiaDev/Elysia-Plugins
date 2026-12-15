@@ -23,6 +23,7 @@ import {
 import {
   asMemoryDb,
   buildMemoryDdlStatements,
+  buildMemoryVisibilityBackfillStatements,
   MEMORY_MIGRATIONS,
   MEMORY_PLUGIN_SHORT_NAME,
   MEMORY_TABLE_NAMES,
@@ -56,7 +57,10 @@ const GENERAL_PLUGIN_SUITES: ReadonlyArray<{
     shortName: MEMORY_PLUGIN_SHORT_NAME,
     tableNames: MEMORY_TABLE_NAMES,
     migrations: MEMORY_MIGRATIONS,
-    buildDdl: buildMemoryDdlStatements,
+    buildDdl: (dialect) => [
+      ...buildMemoryDdlStatements(dialect),
+      ...buildMemoryVisibilityBackfillStatements(dialect),
+    ],
   },
   {
     shortName: TTS_PLUGIN_SHORT_NAME,
@@ -86,6 +90,7 @@ async function exerciseGeneralPluginTables(db: Kysely<DatabaseSchema>): Promise<
       category: 'preference',
       title: 'Tea Preference',
       content: 'Prefers oolong tea',
+      visibility: 'public',
       confidence: 0.9,
       source_session_id: 'sess-contract-1',
       last_recalled_at: FIXED_TIMESTAMP_MS,
@@ -109,6 +114,7 @@ async function exerciseGeneralPluginTables(db: Kysely<DatabaseSchema>): Promise<
     .where('id', '=', 'mem-contract-1')
     .executeTakeFirstOrThrow()
   expect(memRow.title).toBe('Tea Preference')
+  expect(memRow.visibility).toBe('public')
   expect(Number(memRow.created_at)).toBe(FIXED_TIMESTAMP_MS)
 
   const cursorRow = await memDb

@@ -9,7 +9,6 @@ import {
   type DreamConfig,
   DreamConfigSchema,
   type DreamConsolidatorApi,
-  encodeMemoryContent,
   extractSearchTokens,
   KeyedSerialLock,
   MemoryCategory,
@@ -860,7 +859,8 @@ export class DreamConsolidator implements DreamConsolidatorApi {
           .updateTable('memory__entries')
           .set({
             title: entry.title,
-            content: encodeMemoryContent(entry.content, entry.namespaceType, entry.visibility),
+            content: entry.content,
+            visibility: entry.visibility,
             confidence: entry.confidence,
             last_recalled_at: entry.lastRecalledAt,
             created_at: entry.createdAt,
