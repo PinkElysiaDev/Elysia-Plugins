@@ -1688,4 +1688,95 @@ describe('AgentService E2E TURN_END extraction, periodic Dream/Spill maintenance
     // MemoryPluginConfigSchema.strict() rejects unknown keys.
     expect(() => MemoryPluginConfigSchema.parse({ unknownFlag: true })).toThrow()
   })
+
+  it('supports namespaceType/category list filters and enforces same-namespace guards on explicit-id upsert', async () => {
+    const { memoryService } = await createMemoryTestDb()
+
+    const alicePref = await memoryService.upsert({
+      namespaceType: MemoryNamespaceType.USER,
+      namespaceId: USER_ALICE_ID,
+      category: MemoryCategory.PREFERENCE,
+      title: 'Tea Preference',
+      content: 'Alice prefers oolong tea.',
+      visibility: MemoryVisibility.PUBLIC,
+      confidence: 0.85,
+    })
+    await memoryService.upsert({
+      namespaceType: MemoryNamespaceType.USER,
+      namespaceId: USER_BOB_ID,
+      category: MemoryCategory.FACT,
+      title: 'Bob Private Note',
+      content: 'Bob prefers late-night coding.',
+      visibility: MemoryVisibility.PRIVATE,
+      confidence: 0.8,
+    })
+    await memoryService.upsert({
+      namespaceType: MemoryNamespaceType.GUILD,
+      namespaceId: 'discord:guild-filter-1',
+      category: MemoryCategory.RULE,
+      title: 'Guild Rule',
+      content: 'Keep discussions constructive.',
+      visibility: MemoryVisibility.PUBLIC,
+      confidence: 0.9,
+    })
+
+    // namespaceType-only filter (without namespaceId) respects visibility defaults and allowPrivate.
+    const publicUserMemories = await memoryService.list({
+      namespaceType: MemoryNamespaceType.USER,
+    })
+    expect(publicUserMemories.map((entry) => entry.id)).toEqual([alicePref.id])
+
+    const allUserMemories = await memoryService.list({
+      namespaceType: MemoryNamespaceType.USER,
+      allowPrivate: true,
+    })
+    expect(allUserMemories).toHaveLength(2)
+
+    // category filter narrows across namespaces while preserving visibility rules.
+    const prefMemories = await memoryService.list({
+      category: MemoryCategory.PREFERENCE,
+    })
+    expect(prefMemories.map((entry) => entry.id)).toEqual([alicePref.id])
+
+    // Explicit-id upsert updates the same row in-place when namespace coordinates match.
+    const updatedAlice = await memoryService.upsert({
+      id: alicePref.id,
+      namespaceType: MemoryNamespaceType.USER,
+      namespaceId: USER_ALICE_ID,
+      category: MemoryCategory.PREFERENCE,
+      title: 'Tea Preference Updated',
+      content: 'Alice prefers jasmine oolong tea.',
+      visibility: MemoryVisibility.PUBLIC,
+      confidence: 0.95,
+    })
+    expect(updatedAlice.id).toBe(alicePref.id)
+    expect(updatedAlice.title).toBe('Tea Preference Updated')
+    expect(updatedAlice.content).toBe('Alice prefers jasmine oolong tea.')
+
+    // Explicit-id upsert rejects cross-namespace overwrite with INVALID_NAMESPACE.
+    await expect(
+      memoryService.upsert({
+        id: alicePref.id,
+        namespaceType: MemoryNamespaceType.USER,
+        namespaceId: USER_BOB_ID,
+        category: MemoryCategory.PREFERENCE,
+        title: 'Hijacked',
+        content: 'Attempted cross-user overwrite.',
+        visibility: MemoryVisibility.PUBLIC,
+      }),
+    ).rejects.toMatchObject({ code: MemoryErrorCode.INVALID_NAMESPACE })
+
+    // Explicit unknown id creates a fresh memory row without error.
+    const createdFresh = await memoryService.upsert({
+      id: 'nonexistent-memory-id',
+      namespaceType: MemoryNamespaceType.USER,
+      namespaceId: USER_ALICE_ID,
+      category: MemoryCategory.FACT,
+      title: 'Fresh Fact',
+      content: 'Alice lives in UTC+8.',
+      visibility: MemoryVisibility.PUBLIC,
+    })
+    expect(createdFresh.id).toBeTruthy()
+    expect(createdFresh.title).toBe('Fresh Fact')
+  })
 })
