@@ -3,8 +3,6 @@ import {
   buildMemoryScopeQuery,
   ContentBlockType,
   DEFAULT_MEMORY_CONFIDENCE,
-  DEFAULT_RECALL_MAX_ITEMS,
-  DEFAULT_RECALL_TOKEN_BUDGET,
   formatScopedNamespaceId,
   GLOBAL_NAMESPACE_ID,
   MemoryCategory,
@@ -495,8 +493,8 @@ function buildSafeRecallQuery(
   input: MemoryRecallInput,
   runCtx: ToolRunContext,
   sessionScope: MemoryToolSessionScope | null,
-  defaultMaxItems: number,
-  defaultMaxTokens: number,
+  defaultMaxItems: number | undefined,
+  defaultMaxTokens: number | undefined,
 ): GuardResult<{ readonly scene: MemoryScene; readonly query: MemoryScopeQuery }> {
   const sceneResult = resolveAuthoritativeRecallScene(input.scene, sessionScope)
   if (!sceneResult.ok) return sceneResult
@@ -674,8 +672,8 @@ async function executeMemoryRecall(
   resolvedInput: Readonly<MemoryRecallInput>,
   runCtx: ToolRunContext,
   options: MemoryRecallToolOptions,
-  defaultMaxItems: number,
-  defaultMaxTokens: number,
+  defaultMaxItems: number | undefined,
+  defaultMaxTokens: number | undefined,
 ): Promise<ToolExecutionResult> {
   if (runCtx.signal.aborted) {
     return createToolFailure(ToolErrorCode.ABORTED, 'Memory recall aborted before execution.')
@@ -764,8 +762,8 @@ async function executeMemorySave(
 export function createMemoryRecallTool(
   options: MemoryRecallToolOptions,
 ): ToolEntry<MemoryRecallInput> {
-  const defaultMaxItems = options.defaultMaxItems ?? DEFAULT_RECALL_MAX_ITEMS
-  const defaultMaxTokens = options.defaultMaxTokens ?? DEFAULT_RECALL_TOKEN_BUDGET
+  const defaultMaxItems = options.defaultMaxItems
+  const defaultMaxTokens = options.defaultMaxTokens
 
   return {
     name: MEMORY_RECALL_TOOL_NAME,

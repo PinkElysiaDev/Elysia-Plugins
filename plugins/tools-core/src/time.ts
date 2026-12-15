@@ -80,7 +80,7 @@ export type GetTimeInput = z.infer<typeof GetTimeInputSchema>
  */
 export interface GetTimeToolOptions {
   /** Optional default IANA time zone applied when the caller omits `timeZone`. */
-  readonly defaultTimeZone?: string
+  readonly defaultTimezone?: string
   /** Optional injectable wall-clock function returning Unix epoch milliseconds. */
   readonly now?: () => number
 }
@@ -259,7 +259,7 @@ export function formatTimeSnapshot(
  */
 export function createGetTimeTool(options?: GetTimeToolOptions): ToolEntry<GetTimeInput> {
   const readClockMs = options?.now ?? Date.now
-  const defaultTimeZone = options?.defaultTimeZone
+  const defaultTimezone = options?.defaultTimezone
 
   return {
     name: GET_TIME_TOOL_NAME,
@@ -275,7 +275,7 @@ export function createGetTimeTool(options?: GetTimeToolOptions): ToolEntry<GetTi
     tags: GET_TIME_TAGS,
 
     async execute(resolvedInput): Promise<ToolExecutionResult> {
-      const targetTimeZone = resolvedInput.timeZone ?? defaultTimeZone
+      const targetTimeZone = resolvedInput.timeZone ?? defaultTimezone
       const outcome = formatTimeSnapshot(readClockMs(), targetTimeZone, resolvedInput.locale)
       if (!outcome.isOk) {
         return createInvalidInputResult(outcome.reason)

@@ -247,6 +247,11 @@ describe('McpPluginService lifecycle, capability mirroring, and WebUI mcp/reload
         description: 'Read a doc page',
         inputSchema: { type: 'object', properties: { slug: { type: 'string' } } },
       },
+      {
+        name: 'ns:read_file',
+        description: 'Read a namespaced file using colon syntax (R6-N10c)',
+        inputSchema: { type: 'object', properties: { path: { type: 'string' } } },
+      },
     ]
     const reloaded = (await reloadRpc?.handler({ serverId: 'docs' })) as {
       readonly ok: boolean
@@ -255,12 +260,38 @@ describe('McpPluginService lifecycle, capability mirroring, and WebUI mcp/reload
     }
     expect(reloaded.ok).toBe(true)
     expect(reloaded.generation).toBe(2)
-    expect(reloaded.toolCount).toBe(2)
+    expect(reloaded.toolCount).toBe(3)
     expect(perms.registered.has('tool:mcp__docs__read_page')).toBe(true)
+    expect(perms.registered.has('tool:mcp__docs__ns:read_file')).toBe(true)
+    expect(kernel.root.agent.listTools().map((tool) => tool.name)).toContain(
+      'mcp__docs__ns:read_file',
+    )
+
+    // Verify real Core ToolRegistry rejects invalid raw MCP tool names and rolls back cleanly (R6-N10c).
+    currentTools = [
+      ...currentTools,
+      {
+        name: 'bad tool!',
+        description: 'Invalid whitespace/punctuation rejected by Core ToolRegistry',
+        inputSchema: { type: 'object', properties: {} },
+      },
+    ]
+    const rejectedReload = (await reloadRpc?.handler({ serverId: 'docs' })) as {
+      readonly ok: boolean
+      readonly rolledBack?: boolean
+      readonly activeGeneration?: number
+    }
+    expect(rejectedReload.ok).toBe(false)
+    expect(rejectedReload.rolledBack).toBe(true)
+    expect(rejectedReload.activeGeneration).toBe(2)
+    expect(kernel.root.agent.listTools().map((tool) => tool.name)).toContain(
+      'mcp__docs__ns:read_file',
+    )
 
     await mcpFiber.dispose()
     expect(kernel.root.agent.mcp).toBeNull()
     expect(webui.rpcs.has('mcp/reloadServer')).toBe(false)
     expect(perms.registered.has('mcp:docs')).toBe(false)
+    expect(perms.registered.has('tool:mcp__docs__ns:read_file')).toBe(false)
   })
 })

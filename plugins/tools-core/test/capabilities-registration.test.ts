@@ -7,8 +7,6 @@ import {
   createFiveGateToolPipeline,
   createSpillStore,
   createToolRegistry,
-  decodeMemoryContent,
-  encodeMemoryContent,
   type FiveGateToolPipeline,
   GLOBAL_NAMESPACE_ID,
   MemoryCategory,
@@ -99,16 +97,14 @@ class InMemoryTestMemoryFacade implements MemoryToolServiceFacade {
   async upsert(input: UpsertMemoryInput): Promise<AgentMemoryEntry> {
     const coord = validateNamespaceCoordinate(input.namespaceType, input.namespaceId)
     const visibility = input.visibility ?? resolveDefaultMemoryVisibility(coord.type)
-    const encoded = encodeMemoryContent(input.content, coord.type, visibility)
-    const decoded = decodeMemoryContent(encoded, coord.type)
     const entry: AgentMemoryEntry = Object.freeze({
       id: input.id ?? `mem-cap-${String(this.nextId++)}`,
       namespaceType: coord.type,
       namespaceId: coord.id,
       category: input.category,
       title: input.title.trim(),
-      content: decoded.content,
-      visibility: decoded.visibility,
+      content: input.content.trim(),
+      visibility,
       confidence: input.confidence ?? 0.8,
       sourceSessionId: input.sourceSessionId ?? null,
       lastRecalledAt: null,
@@ -410,7 +406,7 @@ describe('@elysia-ai/tools-core optional permissions capability registration', (
     expect(toolRequiredCapabilities).toEqual([...tracker.active.keys()].sort())
 
     // Verify L1 hot-reload config update reconciles capabilities cleanly (disabling webFetch drops its capability).
-    await pluginFiber.update({ webFetch: { isEnabled: false } })
+    await pluginFiber.update({ webFetch: { enabled: false } })
     expect([...tracker.active.keys()].sort()).toEqual([...EXPECTED_FIVE_WITHOUT_WEB_FETCH].sort())
 
     await pluginFiber.dispose()
@@ -488,9 +484,9 @@ describe('@elysia-ai/tools-core optional permissions capability registration', (
       RootChildGroup.BUSINESS,
       createDeterministicToolsPlugin(),
       {
-        webFetch: { isEnabled: false },
-        memory: { isEnabled: false },
-        spillRead: { isEnabled: false },
+        webFetch: { enabled: false },
+        memory: { enabled: false },
+        spillRead: { enabled: false },
       },
     )
     expect([...toggledTracker.active.keys()].sort()).toEqual(

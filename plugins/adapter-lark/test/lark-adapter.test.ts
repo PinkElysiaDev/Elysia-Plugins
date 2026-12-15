@@ -1045,9 +1045,9 @@ describe('Lark Open Platform adapter (@elysia-ai/adapter-lark)', () => {
       mode: LarkMode.WEBHOOK,
       appId: TEST_APP_ID,
       botId: TEST_BOT_OPEN_ID,
-      appSecretKey: 'lark.app_secret',
-      encryptKeySecretKey: 'lark.encrypt_key',
-      verificationTokenSecretKey: 'lark.verification_token',
+      appSecret: `\${secret:lark.app_secret}`,
+      encryptKey: `\${secret:lark.encrypt_key}`,
+      verificationToken: `\${secret:lark.verification_token}`,
       webhook: { host: '127.0.0.1', port: 0, path: '/lark/plugin-hook' },
     })
     expect(kernel.root.protocol.getBot(LARK_PLATFORM, TEST_BOT_OPEN_ID)?.status).toBe(
@@ -1385,15 +1385,15 @@ describe('Lark Open Platform adapter (@elysia-ai/adapter-lark)', () => {
       kernel.mountRootChild(RootChildGroup.BUSINESS, larkAdapterPlugin, {
         mode: LarkMode.WEBHOOK,
         appId: TEST_APP_ID,
-        appSecretKey: 'lark.app_secret',
+        appSecret: `\${secret:lark.app_secret}`,
       }),
     ).rejects.toThrow()
 
     for (const variant of [
       { encryptKey: TEST_ENCRYPT_KEY },
-      { encryptKeySecretKey: 'lark.encrypt_key' },
+      { encryptKey: `\${secret:lark.encrypt_key}` },
       { verificationToken: TEST_VERIFY_TOKEN },
-      { verificationTokenSecretKey: 'lark.verification_token' },
+      { verificationToken: `\${secret:lark.verification_token}` },
     ]) {
       expect(
         LarkConfigSchema.safeParse({
@@ -1465,9 +1465,7 @@ describe('Lark Open Platform adapter (@elysia-ai/adapter-lark)', () => {
     const unconfiguredConfig: LarkConfig = {
       ...createBaseLarkConfig(),
       encryptKey: undefined,
-      encryptKeySecretKey: undefined,
       verificationToken: undefined,
-      verificationTokenSecretKey: undefined,
       allowInsecureLocalOnly: false,
     }
     const unconfiguredAdapter = new LarkWebhookAdapter(kernel.root, unconfiguredConfig, {
@@ -1554,7 +1552,7 @@ describe('Lark Open Platform adapter (@elysia-ai/adapter-lark)', () => {
         mode: LarkMode.WEBHOOK,
         appId: TEST_APP_ID,
         botId: TEST_BOT_OPEN_ID,
-        appSecretKey: 'lark.app_secret',
+        appSecret: `\${secret:lark.app_secret}`,
         allowInsecureLocalOnly: true,
         webhook: { host: '127.0.0.1', port: 0, path: '/lark/dev-webhook' },
       }),
@@ -1932,9 +1930,7 @@ describe('Lark Open Platform adapter (@elysia-ai/adapter-lark)', () => {
     const insecureWebuiConfig: LarkConfig = {
       ...createBaseLarkConfig(),
       encryptKey: undefined,
-      encryptKeySecretKey: undefined,
       verificationToken: undefined,
-      verificationTokenSecretKey: undefined,
       allowInsecureLocalOnly: true,
       webhook: { ...createBaseLarkConfig().webhook, host: '127.0.0.1', mountOnWebui: true },
     }

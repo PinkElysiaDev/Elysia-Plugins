@@ -73,6 +73,25 @@ export function normalizeOpenAIModelName(providerId: string, rawModelName: strin
 }
 
 /**
+ * Zod v4 schema for explicit per-model metadata overrides in `OpenAIProviderConfig.models`.
+ */
+export const OpenAIModelEntrySchema = z
+  .object({
+    id: z.string().trim().min(MIN_NON_EMPTY_LENGTH),
+    displayName: z.string().trim().min(MIN_NON_EMPTY_LENGTH).optional(),
+    contextWindow: z.number().int().min(MIN_NON_EMPTY_LENGTH).optional(),
+    maxOutputTokens: z.number().int().min(MIN_NON_EMPTY_LENGTH).optional(),
+    supportsVision: z.boolean().optional(),
+    supportsTools: z.boolean().optional(),
+    supportsThinking: z.boolean().optional(),
+    supportsPromptCache: z.boolean().optional(),
+  })
+  .strict()
+
+/** Explicit structured model declaration entry inside `OpenAIProviderConfig.models`. */
+export type OpenAIModelEntry = z.infer<typeof OpenAIModelEntrySchema>
+
+/**
  * Synchronous Zod v4 configuration schema for `@elysia-ai/llm-openai`.
  *
  * Supports official OpenAI endpoints, OpenAI-compatible inference gateways, and local Ollama
@@ -88,12 +107,11 @@ export const OpenAIProviderConfigSchema = z
       .refine(isAllowedHttpUrl, { message: 'baseUrl must use http:// or https:// protocol' })
       .default(DEFAULT_OPENAI_BASE_URL),
     apiKey: z.string().trim().min(MIN_NON_EMPTY_LENGTH).optional().meta({ secret: true }),
-    apiKeySecretName: z.string().trim().min(MIN_NON_EMPTY_LENGTH).optional(),
     wireApi: z
       .enum([OpenAIWireApi.RESPONSES, OpenAIWireApi.CHAT_COMPLETIONS])
       .default(OpenAIWireApi.RESPONSES),
     models: z
-      .array(z.string().trim().min(MIN_NON_EMPTY_LENGTH))
+      .array(z.union([z.string().trim().min(MIN_NON_EMPTY_LENGTH), OpenAIModelEntrySchema]))
       .min(MIN_NON_EMPTY_LENGTH)
       .default(() => [...DEFAULT_OPENAI_MODELS]),
     organization: z.string().trim().min(MIN_NON_EMPTY_LENGTH).optional(),
@@ -110,11 +128,14 @@ export const OpenAIProviderConfigSchema = z
   .strict()
   .superRefine((value, issueCtx) => {
     for (let idx = 0; idx < value.models.length; idx += 1) {
-      const normalized = normalizeOpenAIModelName(value.providerId, value.models[idx] ?? '')
+      const entry = value.models[idx]
+      if (entry === undefined) continue
+      const rawId = typeof entry === 'string' ? entry : entry.id
+      const normalized = normalizeOpenAIModelName(value.providerId, rawId)
       if (normalized.length === 0) {
         issueCtx.addIssue({
           code: 'custom',
-          path: ['models', idx],
+          path: typeof entry === 'string' ? ['models', idx] : ['models', idx, 'id'],
           message: `Model name must remain non-empty after removing "${value.providerId}/" prefix`,
         })
       }
@@ -183,10 +204,9 @@ export function sanitizeEndpointUrlForLog(rawUrl: string): string {
  * Dynamically resolve the active API key for a single outbound request without caching secrets.
  *
  * Resolution priority:
- * 1. Explicit `config.apiKeySecretName` queried from `getSecret()` (`ctx.config.getSecret`);
- * 2. `${secret:key}` or `${env:VAR}` placeholder in `config.apiKey`;
- * 3. Direct literal value in `config.apiKey` (already resolved by `ctx.config`);
- * 4. `undefined` when neither is configured (for unauthenticated local gateways such as Ollama).
+ * 1. `${secret:key}` or `${env:VAR}` placeholder in `config.apiKey`;
+ * 2. Direct literal value in `config.apiKey` (already resolved by `ctx.config`);
+ * 3. `undefined` when omitted (for unauthenticated local gateways such as Ollama).
  *
  * @param config - Parsed {@link OpenAIProviderConfig}.
  * @param getSecret - Dynamic secret lookup backed by `ctx.config.getSecret`.
@@ -197,14 +217,6 @@ export function resolveOpenAIApiKey(
   config: OpenAIProviderConfig,
   getSecret?: SecretLookupFn,
 ): string | undefined {
-  if (config.apiKeySecretName !== undefined) {
-    const secret = getSecret?.(config.apiKeySecretName)
-    if (secret !== undefined && secret.trim().length > 0) {
-      return secret.trim()
-    }
-    throw createMissingSecretError(`Secret "${config.apiKeySecretName}" is not available`)
-  }
-
   const rawApiKey = config.apiKey
   if (rawApiKey === undefined) {
     return undefined

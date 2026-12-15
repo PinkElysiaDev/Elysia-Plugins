@@ -1,7 +1,5 @@
 import {
   type AgentSessionRecord,
-  DEFAULT_RECALL_MAX_ITEMS,
-  DEFAULT_RECALL_TOKEN_BUDGET,
   DEFAULT_SPILL_READ_BYTES,
   MAX_SPILL_READ_BYTES,
   MemoryScene,
@@ -27,15 +25,11 @@ import {
 import {
   createMemoryRecallTool,
   createMemorySaveTool,
-  MAX_MEMORY_RECALL_ITEMS,
-  MAX_MEMORY_RECALL_TOKENS,
   MEMORY_RECALL_CAPABILITY,
   MEMORY_SAVE_CAPABILITY,
   type MemorySessionScopeResolver,
   type MemoryToolServiceFacade,
   type MemoryToolSessionScope,
-  MIN_MEMORY_RECALL_ITEMS,
-  MIN_MEMORY_RECALL_TOKENS,
 } from './memory.ts'
 import {
   createSpillReadTool,
@@ -168,7 +162,7 @@ const EXEC_CAPABILITY_SPEC: PermissionsCapabilitySpec = Object.freeze({
 export const ToolsCoreConfigSchema = z
   .object({
     /** Optional default IANA time zone used by `core.get_time` when omitted by callers. */
-    defaultTimeZone: z
+    defaultTimezone: z
       .string()
       .trim()
       .min(MIN_CONFIG_STRING_LENGTH)
@@ -179,7 +173,7 @@ export const ToolsCoreConfigSchema = z
     webFetch: z
       .object({
         /** Whether to register `core.web_fetch` on `ctx.agent` (defaults to `true`). */
-        isEnabled: z.boolean().default(true),
+        enabled: z.boolean().default(true),
         /** Hard ceiling on bytes streamed per HTTP response (defaults to 256 KiB). */
         maxBytes: z
           .number()
@@ -216,33 +210,21 @@ export const ToolsCoreConfigSchema = z
           .max(MAX_USER_AGENT_LENGTH)
           .optional(),
       })
+      .strict()
       .prefault({}),
     /** Configuration governing `core.memory_recall` and `core.memory_save` tools. */
     memory: z
       .object({
         /** Whether to register memory recall/save tools when `ctx.agent.memory` exists (defaults to `true`). */
-        isEnabled: z.boolean().default(true),
-        /** Default maximum recalled memory items when omitted by callers (defaults to `12`). */
-        defaultMaxItems: z
-          .number()
-          .int()
-          .min(MIN_MEMORY_RECALL_ITEMS)
-          .max(MAX_MEMORY_RECALL_ITEMS)
-          .default(DEFAULT_RECALL_MAX_ITEMS),
-        /** Default token budget for memory recall when omitted by callers (defaults to `1500`). */
-        defaultMaxTokens: z
-          .number()
-          .int()
-          .min(MIN_MEMORY_RECALL_TOKENS)
-          .max(MAX_MEMORY_RECALL_TOKENS)
-          .default(DEFAULT_RECALL_TOKEN_BUDGET),
+        enabled: z.boolean().default(true),
       })
+      .strict()
       .prefault({}),
     /** Configuration governing the read-only `core.spill_read` tool. */
     spillRead: z
       .object({
         /** Whether to register `core.spill_read` when `ctx.agent.spills` exists (defaults to `true`). */
-        isEnabled: z.boolean().default(true),
+        enabled: z.boolean().default(true),
         /** Default byte page size per `core.spill_read` call (defaults to `8192`). */
         defaultMaxBytes: z
           .number()
@@ -258,12 +240,13 @@ export const ToolsCoreConfigSchema = z
           .max(MAX_SPILL_READ_BYTES)
           .default(MAX_SPILL_READ_BYTES),
       })
+      .strict()
       .prefault({}),
     /** Configuration governing the opt-in sandboxed `core.exec` tool (disabled by default). */
     exec: z
       .object({
         /** Whether to register `core.exec` on `ctx.agent` (defaults to `false`). */
-        isEnabled: z.boolean().default(false),
+        enabled: z.boolean().default(false),
         /** Per-call execution timeout in milliseconds (defaults to 30,000ms). */
         timeoutMs: z
           .number()
@@ -279,8 +262,10 @@ export const ToolsCoreConfigSchema = z
           .max(MAX_EXEC_MAX_OUTPUT_BYTES)
           .default(DEFAULT_EXEC_MAX_OUTPUT_BYTES),
       })
+      .strict()
       .prefault({}),
   })
+  .strict()
   .prefault({})
 
 /** Validated configuration type inferred from {@link ToolsCoreConfigSchema}. */
@@ -430,7 +415,6 @@ const MEMORY_TOOL_CAPABILITY_SPECS: readonly PermissionsCapabilitySpec[] = Objec
 
 function registerMemoryToolsOnContext(
   ownerCtx: Context,
-  config: ToolsCoreConfig,
   memoryService: MemoryToolServiceFacade,
   runtimeOptions?: ToolsCoreRuntimeOptions,
 ): Disposable {
@@ -440,8 +424,6 @@ function registerMemoryToolsOnContext(
     createMemoryRecallTool({
       memoryService,
       resolveSessionScope,
-      defaultMaxItems: config.memory.defaultMaxItems,
-      defaultMaxTokens: config.memory.defaultMaxTokens,
     }),
   )
   const disposeSave = ownerCtx.agent.registerTool(
@@ -458,10 +440,10 @@ function registerOptionalMemoryTools(
   config: ToolsCoreConfig,
   runtimeOptions?: ToolsCoreRuntimeOptions,
 ): readonly PermissionsCapabilitySpec[] {
-  if (!config.memory.isEnabled) return []
+  if (!config.memory.enabled) return []
   const immediateMemory = runtimeOptions?.memoryService ?? readAgentMemoryFacade(ctx.agent)
   if (immediateMemory !== null) {
-    registerMemoryToolsOnContext(ctx, config, immediateMemory, runtimeOptions)
+    registerMemoryToolsOnContext(ctx, immediateMemory, runtimeOptions)
     return MEMORY_TOOL_CAPABILITY_SPECS
   }
 
@@ -476,7 +458,7 @@ function registerOptionalMemoryTools(
         // Register through parent `tools-core` context so ToolRegistry's reserved `core.*` check
         // preserves Red Line 5, while binding disposal to `subCtx.effect` for plugin-memory unloads.
         subCtx.effect(
-          () => registerMemoryToolsOnContext(ctx, config, attached, runtimeOptions),
+          () => registerMemoryToolsOnContext(ctx, attached, runtimeOptions),
           'tools-core:memory-tools',
         )
         subCtx.plugin(createPermissionsCapabilitiesAddon(MEMORY_TOOL_CAPABILITY_SPECS))
@@ -491,7 +473,7 @@ function registerOptionalSpillTool(
   config: ToolsCoreConfig,
   runtimeOptions?: ToolsCoreRuntimeOptions,
 ): readonly PermissionsCapabilitySpec[] {
-  if (!config.spillRead.isEnabled) return []
+  if (!config.spillRead.enabled) return []
   const spillStore = runtimeOptions?.spillStore ?? readAgentSpillFacade(ctx.agent)
   if (spillStore === null) return []
 
@@ -513,12 +495,12 @@ function registerCoreTools(
   const capabilitySpecs: PermissionsCapabilitySpec[] = [GET_TIME_CAPABILITY_SPEC]
   ctx.agent.registerTool(
     createGetTimeTool({
-      defaultTimeZone: config.defaultTimeZone,
+      defaultTimezone: config.defaultTimezone,
       now: runtimeOptions?.now,
     }),
   )
 
-  if (config.webFetch.isEnabled) {
+  if (config.webFetch.enabled) {
     ctx.agent.registerTool(
       createWebFetchTool({
         maxBytes: config.webFetch.maxBytes,
@@ -546,7 +528,7 @@ function registerCoreTools(
     ...registerOptionalMemoryTools(ctx, config, runtimeOptions),
     ...registerOptionalSpillTool(ctx, config, runtimeOptions),
   )
-  if (config.exec.isEnabled) {
+  if (config.exec.enabled) {
     ctx.agent.registerTool(
       createExecTool({
         timeoutMs: config.exec.timeoutMs,

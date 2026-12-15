@@ -560,7 +560,7 @@ export class LarkWebhookAdapter extends Adapter {
         this.ctx,
         this.activeBot,
         verified.payload,
-        this.config.webhook.cardAckWaitMs,
+        this.config.cardAckWaitMs,
         { roleSyncBudgetMs: this.roleSyncBudgetMs },
       )
       if (eventId !== undefined && !this.isStopped) {

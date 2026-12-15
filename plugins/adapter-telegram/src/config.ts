@@ -137,39 +137,42 @@ function hasAllowedHttpProtocol(rawUrl: string): boolean {
 /**
  * Zod v4 schema for Telegram `getUpdates` long-polling settings.
  */
-export const TelegramPollingConfigSchema = z.object({
-  timeoutSec: z
-    .number()
-    .int()
-    .min(MIN_POLLING_TIMEOUT_SEC)
-    .max(MAX_POLLING_TIMEOUT_SEC)
-    .default(DEFAULT_POLLING_TIMEOUT_SEC),
-  limit: z
-    .number()
-    .int()
-    .min(MIN_POLLING_LIMIT)
-    .max(MAX_POLLING_LIMIT)
-    .default(DEFAULT_POLLING_LIMIT),
-  allowedUpdates: z.array(z.string().min(1)).default([...DEFAULT_ALLOWED_UPDATES]),
-  backoffBaseMs: z.number().int().min(MIN_BACKOFF_MS).default(DEFAULT_POLLING_BACKOFF_BASE_MS),
-  backoffMaxMs: z.number().int().min(MIN_BACKOFF_MAX_MS).default(DEFAULT_POLLING_BACKOFF_MAX_MS),
-  shouldDropPendingUpdates: z.boolean().default(false),
-})
+export const TelegramPollingConfigSchema = z
+  .object({
+    timeoutSec: z
+      .number()
+      .int()
+      .min(MIN_POLLING_TIMEOUT_SEC)
+      .max(MAX_POLLING_TIMEOUT_SEC)
+      .default(DEFAULT_POLLING_TIMEOUT_SEC),
+    limit: z
+      .number()
+      .int()
+      .min(MIN_POLLING_LIMIT)
+      .max(MAX_POLLING_LIMIT)
+      .default(DEFAULT_POLLING_LIMIT),
+    allowedUpdates: z.array(z.string().min(1)).default([...DEFAULT_ALLOWED_UPDATES]),
+    backoffBaseMs: z.number().int().min(MIN_BACKOFF_MS).default(DEFAULT_POLLING_BACKOFF_BASE_MS),
+    backoffMaxMs: z.number().int().min(MIN_BACKOFF_MAX_MS).default(DEFAULT_POLLING_BACKOFF_MAX_MS),
+    shouldDropPendingUpdates: z.boolean().default(false),
+  })
+  .strict()
 
 /**
  * Zod v4 schema for Telegram Webhook HTTP listener and `secret_token` authentication settings.
  */
-export const TelegramWebhookConfigSchema = z.object({
-  host: z.string().min(1).default(DEFAULT_WEBHOOK_HOST),
-  port: z.number().int().min(MIN_PORT).max(MAX_PORT).default(DEFAULT_WEBHOOK_PORT),
-  path: z.string().min(1).default(DEFAULT_WEBHOOK_PATH),
-  secretToken: z.string().min(1).optional().meta({ secret: true }),
-  secretTokenSecretKey: z.string().min(1).optional(),
-  publicUrl: z.url().optional(),
-  shouldRegisterWebhook: z.boolean().default(false),
-  maxBodyBytes: z.number().int().min(MIN_WEBHOOK_BODY_BYTES).default(DEFAULT_WEBHOOK_MAX_BYTES),
-  mountOnWebui: z.boolean().default(false),
-})
+export const TelegramWebhookConfigSchema = z
+  .object({
+    host: z.string().min(1).default(DEFAULT_WEBHOOK_HOST),
+    port: z.number().int().min(MIN_PORT).max(MAX_PORT).default(DEFAULT_WEBHOOK_PORT),
+    path: z.string().min(1).default(DEFAULT_WEBHOOK_PATH),
+    secretToken: z.string().min(1).optional().meta({ secret: true }),
+    publicUrl: z.url().optional(),
+    shouldRegisterWebhook: z.boolean().default(false),
+    maxBodyBytes: z.number().int().min(MIN_WEBHOOK_BODY_BYTES).default(DEFAULT_WEBHOOK_MAX_BYTES),
+    mountOnWebui: z.boolean().default(false),
+  })
+  .strict()
 
 /**
  * Complete synchronous Zod v4 configuration schema for `@elysia-ai/adapter-telegram`.
@@ -180,8 +183,7 @@ export const TelegramWebhookConfigSchema = z.object({
 export const TelegramConfigSchema = z
   .object({
     mode: z.enum([TelegramMode.POLLING, TelegramMode.WEBHOOK]).default(TelegramMode.POLLING),
-    botToken: z.string().min(1).optional().meta({ secret: true }),
-    botTokenSecretKey: z.string().min(1).optional(),
+    botToken: z.string().min(1).meta({ secret: true }),
     apiBaseUrl: z.url().default(DEFAULT_TELEGRAM_API_BASE_URL),
     selfId: z.string().min(1).optional(),
     requestTimeoutMs: z
@@ -204,12 +206,13 @@ export const TelegramConfigSchema = z
     polling: TelegramPollingConfigSchema.prefault({}),
     webhook: TelegramWebhookConfigSchema.prefault({}),
   })
+  .strict()
   .superRefine((value, issueCtx) => {
-    if (value.botToken === undefined && value.botTokenSecretKey === undefined) {
+    if (value.botToken.trim().length === 0) {
       issueCtx.addIssue({
         code: 'custom',
         path: ['botToken'],
-        message: 'Telegram adapter requires either botToken or botTokenSecretKey',
+        message: 'Telegram adapter requires a non-empty botToken',
       })
     }
     if (!hasAllowedHttpProtocol(value.apiBaseUrl)) {
@@ -221,14 +224,12 @@ export const TelegramConfigSchema = z
     }
     if (
       value.mode === TelegramMode.WEBHOOK &&
-      value.webhook.secretToken === undefined &&
-      value.webhook.secretTokenSecretKey === undefined
+      (value.webhook.secretToken === undefined || value.webhook.secretToken.trim().length === 0)
     ) {
       issueCtx.addIssue({
         code: 'custom',
         path: ['webhook', 'secretToken'],
-        message:
-          'Telegram webhook mode requires webhook.secretToken or webhook.secretTokenSecretKey',
+        message: 'Telegram webhook mode requires webhook.secretToken',
       })
     }
     if (value.webhook.publicUrl !== undefined && !hasAllowedHttpProtocol(value.webhook.publicUrl)) {
@@ -264,15 +265,9 @@ function createMissingSecretError(message: string): ElysiaError {
 
 function resolveManagedSecretValue(
   rawValue: string | undefined,
-  secretKey: string | undefined,
   label: string,
   getSecret?: SecretLookupFn,
 ): string {
-  if (secretKey !== undefined) {
-    const resolved = getSecret?.(secretKey)?.trim()
-    if (resolved !== undefined && resolved.length > 0) return resolved
-    throw createMissingSecretError(`Secret "${secretKey}" for Telegram ${label} is not available`)
-  }
   if (rawValue === undefined) {
     throw createMissingSecretError(`Telegram ${label} is not configured`)
   }
@@ -301,7 +296,7 @@ export function resolveTelegramBotToken(
   config: TelegramConfig,
   getSecret?: SecretLookupFn,
 ): string {
-  return resolveManagedSecretValue(config.botToken, config.botTokenSecretKey, 'botToken', getSecret)
+  return resolveManagedSecretValue(config.botToken, 'botToken', getSecret)
 }
 
 /**
@@ -316,12 +311,7 @@ export function resolveTelegramWebhookSecret(
   config: TelegramConfig,
   getSecret?: SecretLookupFn,
 ): string {
-  return resolveManagedSecretValue(
-    config.webhook.secretToken,
-    config.webhook.secretTokenSecretKey,
-    'webhook.secretToken',
-    getSecret,
-  )
+  return resolveManagedSecretValue(config.webhook.secretToken, 'webhook.secretToken', getSecret)
 }
 
 /**

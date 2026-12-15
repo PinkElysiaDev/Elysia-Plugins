@@ -490,7 +490,7 @@ describe('AnthropicLlmProvider end-to-end streaming, dynamic secrets, retries, a
     await kernel.mountRootChild(RootChildGroup.BUSINESS, LlmService, {}).await()
 
     const pluginFiber = kernel.mountRootChild(RootChildGroup.BUSINESS, anthropicLlmPlugin, {
-      apiKeySecretKey: 'anthropic.apiKey',
+      apiKey: `\${secret:anthropic.apiKey}`,
       models: ['claude-sonnet-4-5'],
     })
     await pluginFiber.await()
@@ -572,7 +572,7 @@ describe('AnthropicLlmProvider end-to-end streaming, dynamic secrets, retries, a
     })
 
     const missingKeyProvider = new AnthropicLlmProvider({
-      config: { apiKeySecretKey: 'missing.key' },
+      config: { apiKey: `\${secret:missing.key}` },
       fetchFn: async () => createChunkedSseResponse(buildValidAnthropicSsePayload()),
     })
     await expect(async () => {
@@ -864,7 +864,6 @@ describe('AnthropicLlmProvider end-to-end streaming, dynamic secrets, retries, a
         stepId: input.stepId ?? null,
         type: input.type,
         surface: input.surface ?? 'append',
-        ignorable: input.ignorable ?? 0,
         payload: input.payload,
         createdAt: input.createdAt ?? Date.now(),
       }

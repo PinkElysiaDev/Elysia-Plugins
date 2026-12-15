@@ -68,7 +68,7 @@ afterEach(async () => {
   }
 })
 
-function buildConfigJson(extractionCoalesceMs?: number): string {
+function buildConfigJson(): string {
   const doc = {
     schemaVersion: 1,
     runtime: {
@@ -87,7 +87,6 @@ function buildConfigJson(extractionCoalesceMs?: number): string {
     },
     agent: {
       defaultModel: MOCK_MODEL_ID,
-      ...(extractionCoalesceMs !== undefined ? { memory: { extractionCoalesceMs } } : {}),
     },
     entries: [],
   }
@@ -96,12 +95,11 @@ function buildConfigJson(extractionCoalesceMs?: number): string {
 
 async function bootWorker(options: {
   readonly mockLlm: MockLlmProvider
-  readonly extractionCoalesceMs?: number
   readonly mountExtraBusiness?: (kernel: KernelHandle) => Promise<void> | void
 }): Promise<ActiveWorkerContext> {
   const workspace = await createTempWorkspace({
     prefix: 'elysia-plugins-asm-',
-    files: { [CONFIG_FILENAME]: buildConfigJson(options.extractionCoalesceMs) },
+    files: { [CONFIG_FILENAME]: buildConfigJson() },
   })
   let runtime: WorkerRuntimeHandle
   try {
@@ -274,7 +272,6 @@ describe('Elysia-Plugins Production Assembly Integration', () => {
 
     const worker = await bootWorker({
       mockLlm,
-      extractionCoalesceMs: EXTRACTION_COALESCE_MS,
     })
     await worker.runtime.kernel.mountRootChild(RootChildGroup.BUSINESS, createMemoryPlugin(), {
       extraction: { coalesceMs: EXTRACTION_COALESCE_MS },

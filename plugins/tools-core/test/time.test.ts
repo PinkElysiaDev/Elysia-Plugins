@@ -217,10 +217,10 @@ describe('core.get_time tool', () => {
     expect(newYorkMeta.utcOffset).toBe('-05:00')
   })
 
-  it('uses configured defaultTimeZone or host time zone when input omits timeZone', async () => {
+  it('uses configured defaultTimezone or host time zone when input omits timeZone', async () => {
     const withDefault = createGetTimeTool({
       now: () => FIXED_EPOCH_MS,
-      defaultTimeZone: 'Asia/Tokyo',
+      defaultTimezone: 'Asia/Tokyo',
     })
     const result = await withDefault.execute({}, createTestRunContext())
     expect(result.ok).toBe(true)
@@ -264,7 +264,7 @@ describe('core.get_time tool', () => {
     const nonFiniteOutcome = formatTimeSnapshot(Number.NaN, 'UTC')
     expect(nonFiniteOutcome.isOk).toBe(false)
 
-    expect(ToolsCoreConfigSchema.safeParse({ defaultTimeZone: 'Invalid/Zone' }).success).toBe(false)
+    expect(ToolsCoreConfigSchema.safeParse({ defaultTimezone: 'Invalid/Zone' }).success).toBe(false)
   })
 })
 
@@ -356,7 +356,7 @@ describe('@elysia-ai/tools-core Cordis plugin lifecycle & FiveGateToolPipeline i
     expect(toolsCorePlugin.inject).toEqual(['agent'])
 
     const defaultConfig = ToolsCoreConfigSchema.parse(undefined)
-    expect(defaultConfig.webFetch.isEnabled).toBe(true)
+    expect(defaultConfig.webFetch.enabled).toBe(true)
 
     const { kernel, agentService } = await createToolsTestKernel()
     const plugin = createToolsCorePlugin({
@@ -462,8 +462,8 @@ describe('@elysia-ai/tools-core Cordis plugin lifecycle & FiveGateToolPipeline i
 
     // Re-mounting with webFetch disabled must succeed cleanly and omit core.web_fetch.
     const remountFiber = await kernel.mountRootChild(RootChildGroup.BUSINESS, plugin, {
-      defaultTimeZone: 'UTC',
-      webFetch: { isEnabled: false },
+      defaultTimezone: 'UTC',
+      webFetch: { enabled: false },
     })
     const remountedNames = agentService.listTools().map((tool) => tool.name)
     expect(remountedNames).toContain(GET_TIME_TOOL_NAME)

@@ -141,11 +141,6 @@ function resolveApiKeyDynamically(
   configService: Pick<ConfigService, 'getSecret'> | undefined,
   env: Readonly<Record<string, string | undefined>>,
 ): string {
-  if (config.apiKeySecretKey) {
-    const resolved = configService?.getSecret(config.apiKeySecretKey)?.trim() ?? ''
-    if (resolved.length > 0) return resolved
-  }
-
   if (config.apiKey) {
     const resolved = resolveConfiguredApiKeyValue(config.apiKey, configService, env)
     if (resolved.length > 0) return resolved
@@ -166,8 +161,7 @@ function buildRequestHeaders(
   apiKey: string,
 ): Record<string, string> {
   const headers: Record<string, string> = {}
-  const customHeaders = { ...config.protocolHeaders, ...config.defaultHeaders }
-  for (const [key, value] of Object.entries(customHeaders)) {
+  for (const [key, value] of Object.entries(config.defaultHeaders)) {
     if (RESERVED_HEADER_NAMES.has(key.toLowerCase())) continue
     headers[key] = value
   }
@@ -420,7 +414,7 @@ export class AnthropicLlmProvider implements LlmProvider {
       const preAbortRedactor = createSecretRedactor(
         collectExtraSecretValues(
           this.#configService,
-          { ...this.#config.protocolHeaders, ...this.#config.defaultHeaders },
+          this.#config.defaultHeaders,
           configuredSecret,
         ),
       )

@@ -345,7 +345,7 @@ export class LarkWsAdapter extends WsClientAdapter {
         this.ctx,
         bot,
         payload,
-        this.config.webhook.cardAckWaitMs,
+        this.config.cardAckWaitMs,
       )
       if (eventId !== undefined && !this.isAdapterStopped) {
         this.deduplicator.commit(eventId)

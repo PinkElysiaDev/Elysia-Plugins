@@ -810,11 +810,11 @@ async function mountLarkFixture(ctx: Context) {
     encryptKey: LARK_ENCRYPT_KEY,
     verificationToken: LARK_VERIFY_TOKEN,
     streaming: { minEditIntervalMs: FAST_EDIT_INTERVAL_MS, useInteractiveCardForStreaming: true },
+    cardAckWaitMs: FAST_LARK_CARD_ACK_MS,
     webhook: {
       host: LOOPBACK_HOST,
       port: EPHEMERAL_PORT,
       path: '/lark/webhook',
-      cardAckWaitMs: FAST_LARK_CARD_ACK_MS,
     },
   })
   const adapter = new LarkWebhookAdapter(ctx, config, { fetchFn: createLarkMockFetch(calls) })
@@ -1443,7 +1443,7 @@ async function verifyCrossPlatformMemoryRecall(
   unifiedUserId: string,
 ): Promise<void> {
   const memory = ctx.agent.memory
-  if (memory === null) throw new Error('Expected plugin-memory to attach ctx.agent.memory')
+  if (memory == null) throw new Error('Expected plugin-memory to attach ctx.agent.memory')
   await memory.upsert({
     namespaceType: MemoryNamespaceType.USER,
     namespaceId: unifiedUserId,

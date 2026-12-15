@@ -46,7 +46,7 @@ afterEach(async () => {
 describe('Opt-in sandboxed core.exec tool', () => {
   it('defaults to disabled in ToolsCoreConfigSchema and declares strict admin/sandbox metadata', () => {
     const defaults = ToolsCoreConfigSchema.parse({})
-    expect(defaults.exec.isEnabled).toBe(false)
+    expect(defaults.exec.enabled).toBe(false)
 
     const tool = createExecTool()
     expect(tool.name).toBe(EXEC_TOOL_NAME)

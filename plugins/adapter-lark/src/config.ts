@@ -139,9 +139,7 @@ function validateLarkWebhookSecurity(
   value: {
     readonly mode: LarkMode
     readonly encryptKey?: string
-    readonly encryptKeySecretKey?: string
     readonly verificationToken?: string
-    readonly verificationTokenSecretKey?: string
     readonly allowInsecureLocalOnly: boolean
     readonly webhook: { readonly host: string; readonly mountOnWebui: boolean }
   },
@@ -166,10 +164,7 @@ function validateLarkWebhookSecurity(
   }
   if (value.mode !== LarkMode.WEBHOOK) return
   const hasWebhookCredential =
-    hasNonEmptyCredential(value.encryptKey) ||
-    value.encryptKeySecretKey !== undefined ||
-    hasNonEmptyCredential(value.verificationToken) ||
-    value.verificationTokenSecretKey !== undefined
+    hasNonEmptyCredential(value.encryptKey) || hasNonEmptyCredential(value.verificationToken)
   const isStandaloneLoopbackInsecure =
     value.allowInsecureLocalOnly && !value.webhook.mountOnWebui && isLoopbackHost
   if (!hasWebhookCredential && !isStandaloneLoopbackInsecure) {
@@ -177,7 +172,7 @@ function validateLarkWebhookSecurity(
       code: 'custom',
       path: ['encryptKey'],
       message:
-        'Lark webhook mode requires encryptKey/encryptKeySecretKey or verificationToken/verificationTokenSecretKey (or explicit allowInsecureLocalOnly: true on a standalone loopback webhook.host)',
+        'Lark webhook mode requires encryptKey or verificationToken (or explicit allowInsecureLocalOnly: true on a standalone loopback webhook.host)',
     })
   }
 }
@@ -196,92 +191,96 @@ export function isSafeHttpUrl(rawUrl: string): boolean {
 /**
  * Zod v4 schema for Lark HTTP webhook listener configuration.
  */
-export const LarkWebhookConfigSchema = z.object({
-  host: z.string().min(MIN_NON_EMPTY_LENGTH).default(DEFAULT_LARK_WEBHOOK_HOST),
-  port: z.number().int().min(MIN_PORT).max(MAX_PORT).default(DEFAULT_LARK_WEBHOOK_PORT),
-  path: z.string().min(MIN_NON_EMPTY_LENGTH).default(DEFAULT_LARK_WEBHOOK_PATH),
-  mountOnWebui: z.boolean().default(false),
-  maxBodyBytes: z
-    .number()
-    .int()
-    .min(MIN_WEBHOOK_BODY_BYTES)
-    .max(MAX_WEBHOOK_BODY_BYTES)
-    .default(DEFAULT_LARK_WEBHOOK_MAX_BODY_BYTES),
-  eventDedupeCapacity: z
-    .number()
-    .int()
-    .min(MIN_EVENT_DEDUPE_CAPACITY)
-    .max(MAX_EVENT_DEDUPE_CAPACITY)
-    .default(DEFAULT_LARK_EVENT_DEDUPE_CAPACITY),
-  eventDedupeTtlMs: z
-    .number()
-    .int()
-    .min(MIN_EVENT_DEDUPE_TTL_MS)
-    .default(DEFAULT_LARK_EVENT_DEDUPE_TTL_MS),
-  cardAckWaitMs: z
-    .number()
-    .int()
-    .min(0)
-    .max(MAX_CARD_ACK_WAIT_MS)
-    .default(DEFAULT_LARK_CARD_ACK_WAIT_MS),
-})
+export const LarkWebhookConfigSchema = z
+  .object({
+    host: z.string().min(MIN_NON_EMPTY_LENGTH).default(DEFAULT_LARK_WEBHOOK_HOST),
+    port: z.number().int().min(MIN_PORT).max(MAX_PORT).default(DEFAULT_LARK_WEBHOOK_PORT),
+    path: z.string().min(MIN_NON_EMPTY_LENGTH).default(DEFAULT_LARK_WEBHOOK_PATH),
+    mountOnWebui: z.boolean().default(false),
+    maxBodyBytes: z
+      .number()
+      .int()
+      .min(MIN_WEBHOOK_BODY_BYTES)
+      .max(MAX_WEBHOOK_BODY_BYTES)
+      .default(DEFAULT_LARK_WEBHOOK_MAX_BODY_BYTES),
+    eventDedupeCapacity: z
+      .number()
+      .int()
+      .min(MIN_EVENT_DEDUPE_CAPACITY)
+      .max(MAX_EVENT_DEDUPE_CAPACITY)
+      .default(DEFAULT_LARK_EVENT_DEDUPE_CAPACITY),
+    eventDedupeTtlMs: z
+      .number()
+      .int()
+      .min(MIN_EVENT_DEDUPE_TTL_MS)
+      .default(DEFAULT_LARK_EVENT_DEDUPE_TTL_MS),
+  })
+  .strict()
 
 /**
  * Zod v4 schema for Lark long-connection WebSocket heartbeat settings.
  */
-export const LarkWsConfigSchema = z.object({
-  heartbeatIntervalMs: z
-    .number()
-    .int()
-    .min(MIN_HEARTBEAT_MS)
-    .default(DEFAULT_LARK_WS_HEARTBEAT_INTERVAL_MS),
-  heartbeatTimeoutMs: z
-    .number()
-    .int()
-    .min(MIN_HEARTBEAT_MS)
-    .default(DEFAULT_LARK_WS_HEARTBEAT_TIMEOUT_MS),
-})
+export const LarkWsConfigSchema = z
+  .object({
+    heartbeatIntervalMs: z
+      .number()
+      .int()
+      .min(MIN_HEARTBEAT_MS)
+      .default(DEFAULT_LARK_WS_HEARTBEAT_INTERVAL_MS),
+    heartbeatTimeoutMs: z
+      .number()
+      .int()
+      .min(MIN_HEARTBEAT_MS)
+      .default(DEFAULT_LARK_WS_HEARTBEAT_TIMEOUT_MS),
+  })
+  .strict()
 
 /**
  * Zod v4 schema for interactive card streaming edit throttling settings.
  */
-export const LarkStreamingConfigSchema = z.object({
-  minEditIntervalMs: z
-    .number()
-    .int()
-    .min(MIN_EDIT_INTERVAL_MS)
-    .max(MAX_EDIT_INTERVAL_MS)
-    .default(DEFAULT_LARK_STREAMING_EDIT_INTERVAL_MS),
-  useInteractiveCardForStreaming: z.boolean().default(true),
-})
+export const LarkStreamingConfigSchema = z
+  .object({
+    minEditIntervalMs: z
+      .number()
+      .int()
+      .min(MIN_EDIT_INTERVAL_MS)
+      .max(MAX_EDIT_INTERVAL_MS)
+      .default(DEFAULT_LARK_STREAMING_EDIT_INTERVAL_MS),
+    useInteractiveCardForStreaming: z.boolean().default(true),
+  })
+  .strict()
 
 /**
  * Zod v4 schema for `tenant_access_token` cache and proactive refresh settings.
  */
-export const LarkTokenConfigSchema = z.object({
-  refreshSkewMs: z
-    .number()
-    .int()
-    .min(MIN_REFRESH_SKEW_MS)
-    .default(DEFAULT_LARK_TOKEN_REFRESH_SKEW_MS),
-  requestTimeoutMs: z
-    .number()
-    .int()
-    .min(MIN_REQUEST_TIMEOUT_MS)
-    .default(DEFAULT_LARK_REQUEST_TIMEOUT_MS),
-})
+export const LarkTokenConfigSchema = z
+  .object({
+    refreshSkewMs: z
+      .number()
+      .int()
+      .min(MIN_REFRESH_SKEW_MS)
+      .default(DEFAULT_LARK_TOKEN_REFRESH_SKEW_MS),
+    requestTimeoutMs: z
+      .number()
+      .int()
+      .min(MIN_REQUEST_TIMEOUT_MS)
+      .default(DEFAULT_LARK_REQUEST_TIMEOUT_MS),
+  })
+  .strict()
 
 /**
  * Zod v4 schema for enterprise group role/admin metadata normalization settings.
  */
-export const LarkEnterpriseConfigSchema = z.object({
-  syncChatRoles: z.boolean().default(false),
-  chatRoleCacheTtlMs: z
-    .number()
-    .int()
-    .min(MIN_EVENT_DEDUPE_TTL_MS)
-    .default(DEFAULT_LARK_CHAT_ROLE_CACHE_TTL_MS),
-})
+export const LarkEnterpriseConfigSchema = z
+  .object({
+    syncChatRoles: z.boolean().default(false),
+    chatRoleCacheTtlMs: z
+      .number()
+      .int()
+      .min(MIN_EVENT_DEDUPE_TTL_MS)
+      .default(DEFAULT_LARK_CHAT_ROLE_CACHE_TTL_MS),
+  })
+  .strict()
 
 /**
  * Complete synchronous Zod v4 configuration schema for `@elysia-ai/adapter-lark`.
@@ -294,12 +293,9 @@ export const LarkConfigSchema = z
     mode: z.enum([LarkMode.WEBHOOK, LarkMode.WS]).default(LarkMode.WS),
     appId: z.string().trim().min(MIN_NON_EMPTY_LENGTH),
     botId: z.string().trim().min(MIN_NON_EMPTY_LENGTH).optional(),
-    appSecret: z.string().min(MIN_NON_EMPTY_LENGTH).optional().meta({ secret: true }),
-    appSecretKey: z.string().trim().min(MIN_NON_EMPTY_LENGTH).optional(),
+    appSecret: z.string().min(MIN_NON_EMPTY_LENGTH).meta({ secret: true }),
     encryptKey: z.string().min(MIN_NON_EMPTY_LENGTH).optional().meta({ secret: true }),
-    encryptKeySecretKey: z.string().trim().min(MIN_NON_EMPTY_LENGTH).optional(),
     verificationToken: z.string().min(MIN_NON_EMPTY_LENGTH).optional().meta({ secret: true }),
-    verificationTokenSecretKey: z.string().trim().min(MIN_NON_EMPTY_LENGTH).optional(),
     allowInsecureLocalOnly: z.boolean().default(false),
     apiBaseUrl: z
       .url()
@@ -318,18 +314,25 @@ export const LarkConfigSchema = z
       .int()
       .min(MIN_REQUEST_TIMEOUT_MS)
       .default(DEFAULT_LARK_REQUEST_TIMEOUT_MS),
+    cardAckWaitMs: z
+      .number()
+      .int()
+      .min(0)
+      .max(MAX_CARD_ACK_WAIT_MS)
+      .default(DEFAULT_LARK_CARD_ACK_WAIT_MS),
     webhook: LarkWebhookConfigSchema.prefault({}),
     ws: LarkWsConfigSchema.prefault({}),
     streaming: LarkStreamingConfigSchema.prefault({}),
     token: LarkTokenConfigSchema.prefault({}),
     enterprise: LarkEnterpriseConfigSchema.prefault({}),
   })
+  .strict()
   .superRefine((value, issueCtx) => {
-    if (!hasNonEmptyCredential(value.appSecret) && value.appSecretKey === undefined) {
+    if (!hasNonEmptyCredential(value.appSecret)) {
       issueCtx.addIssue({
         code: 'custom',
         path: ['appSecret'],
-        message: 'Lark adapter requires either appSecret or appSecretKey',
+        message: 'Lark adapter requires a non-empty appSecret',
       })
     }
     validateLarkWebhookSecurity(value, issueCtx)
@@ -386,18 +389,9 @@ function createMissingSecretError(fieldName: string, refLabel: string): ElysiaEr
 
 function resolveOptionalSecretField(
   fieldName: string,
-  explicitSecretKey: string | undefined,
   rawValue: string | undefined,
   getSecret: LarkSecretLookupFn,
 ): string | undefined {
-  if (explicitSecretKey !== undefined) {
-    const lookedUp = getSecret(explicitSecretKey)?.trim()
-    if (lookedUp === undefined || lookedUp.length === 0) {
-      throw createMissingSecretError(fieldName, explicitSecretKey)
-    }
-    return lookedUp
-  }
-
   if (rawValue === undefined) return undefined
   const secretRef = parseExactSecretReference(rawValue)
   if (!secretRef) {
@@ -415,7 +409,7 @@ function resolveOptionalSecretField(
 }
 
 /**
- * Dynamically resolve the Lark `appSecret` via `ctx.config.getSecret()` or `${secret:...}` / `${env:...}`.
+ * Dynamically resolve the Lark `appSecret` via `${secret:...}` / `${env:...}` or pre-resolved value.
  *
  * @param config - Validated {@link LarkConfig}.
  * @param getSecret - Dynamic secret lookup callback.
@@ -423,12 +417,7 @@ function resolveOptionalSecretField(
  * @throws {ElysiaError} With `CONFIG_SECRET_NOT_FOUND` (500) if unavailable.
  */
 export function resolveLarkAppSecret(config: LarkConfig, getSecret: LarkSecretLookupFn): string {
-  const resolved = resolveOptionalSecretField(
-    'appSecret',
-    config.appSecretKey,
-    config.appSecret,
-    getSecret,
-  )
+  const resolved = resolveOptionalSecretField('appSecret', config.appSecret, getSecret)
   if (resolved === undefined) {
     throw createMissingSecretError('appSecret', 'appSecret')
   }
@@ -446,12 +435,7 @@ export function resolveLarkEncryptKey(
   config: LarkConfig,
   getSecret: LarkSecretLookupFn,
 ): string | undefined {
-  return resolveOptionalSecretField(
-    'encryptKey',
-    config.encryptKeySecretKey,
-    config.encryptKey,
-    getSecret,
-  )
+  return resolveOptionalSecretField('encryptKey', config.encryptKey, getSecret)
 }
 
 /**
@@ -465,12 +449,7 @@ export function resolveLarkVerificationToken(
   config: LarkConfig,
   getSecret: LarkSecretLookupFn,
 ): string | undefined {
-  return resolveOptionalSecretField(
-    'verificationToken',
-    config.verificationTokenSecretKey,
-    config.verificationToken,
-    getSecret,
-  )
+  return resolveOptionalSecretField('verificationToken', config.verificationToken, getSecret)
 }
 
 /**

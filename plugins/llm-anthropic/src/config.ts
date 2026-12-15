@@ -32,7 +32,7 @@ export const DEFAULT_ANTHROPIC_MODELS: readonly string[] = Object.freeze([
 const MIN_NON_EMPTY_LENGTH = 1
 const MIN_POSITIVE_INTEGER = 1
 const MAX_CONFIGURED_OUTPUT_TOKENS = 200_000
-const MIN_TIMEOUT_MS = 1_000
+const MIN_TIMEOUT_MS = 50
 const MAX_TIMEOUT_MS = 600_000
 const MIN_THINKING_BUDGET_TOKENS = 1_024
 const DEFAULT_THINKING_BUDGET_LOW = 2_048
@@ -47,7 +47,7 @@ const V1_PATH_SEGMENT = '/v1'
 const HTTP_PROTOCOL = 'http:'
 const HTTPS_PROTOCOL = 'https:'
 const HTTP_STATUS_BAD_REQUEST = 400
-const PROVIDER_ID_PATTERN = /^[^/\s]+$/
+const PROVIDER_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/
 
 const KNOWN_MODEL_CAPABILITIES: Readonly<Record<string, LlmModelCapabilities>> = {
   'claude-sonnet-4-5': {
@@ -164,11 +164,9 @@ export const AnthropicProviderConfigSchema = z
       .refine(isHttpOrHttpsUrl, { message: 'baseUrl must use http:// or https://' })
       .default(DEFAULT_ANTHROPIC_BASE_URL),
     apiKey: z.string().min(MIN_NON_EMPTY_LENGTH).optional().meta({ secret: true }),
-    apiKeySecretKey: z.string().min(MIN_NON_EMPTY_LENGTH).optional(),
     anthropicVersion: z.string().min(MIN_NON_EMPTY_LENGTH).default(DEFAULT_ANTHROPIC_API_VERSION),
     messagesPath: z.string().min(MIN_NON_EMPTY_LENGTH).default(DEFAULT_ANTHROPIC_MESSAGES_PATH),
     defaultHeaders: z.record(z.string(), z.string()).default({}),
-    protocolHeaders: z.record(z.string(), z.string()).default({}),
     models: z
       .array(z.union([z.string().trim().min(MIN_NON_EMPTY_LENGTH), AnthropicModelEntrySchema]))
       .min(MIN_POSITIVE_INTEGER)
@@ -190,6 +188,13 @@ export const AnthropicProviderConfigSchema = z
   })
   .strict()
   .superRefine((cfg, refinementCtx) => {
+    if (cfg.apiKey === undefined || cfg.apiKey.trim().length === 0) {
+      refinementCtx.addIssue({
+        code: 'custom',
+        path: ['apiKey'],
+        message: `Anthropic provider requires a non-empty apiKey (supports \${secret:...} or \${env:...})`,
+      })
+    }
     for (let index = 0; index < cfg.models.length; index += 1) {
       const entry = cfg.models[index]
       if (!entry) continue

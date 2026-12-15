@@ -16,7 +16,7 @@ import {
   type ToolResultContentBlock,
 } from '@elysia-ai/agent'
 import { ElysiaError, ErrorDomain, isPlainRecord } from '@elysia-ai/kernel'
-import { normalizeOpenAIModelName } from './config.ts'
+import { normalizeOpenAIModelName, type OpenAIModelEntry } from './config.ts'
 
 const DEFAULT_CONTEXT_WINDOW = 128_000
 const REASONING_CONTEXT_WINDOW = 200_000
@@ -128,30 +128,45 @@ function inferModelCapabilities(modelName: string): LlmModelCapabilities {
 }
 
 /**
- * Construct canonical {@link LlmModelInfo} descriptors for configured OpenAI model names.
+ * Construct canonical {@link LlmModelInfo} descriptors for configured OpenAI model entries
+ * (supporting both plain string IDs and structured capability override objects).
  *
  * @param providerId - Provider prefix (e.g. `'openai'` or `'ollama'`).
- * @param modelNames - Model identifiers configured for this provider.
+ * @param modelEntries - Model identifiers or structured model entries configured for this provider.
  * @returns Frozen array of {@link LlmModelInfo} entries.
  */
 export function buildOpenAIModelList(
   providerId: string,
-  modelNames: readonly string[],
+  modelEntries: readonly (string | OpenAIModelEntry)[],
 ): readonly LlmModelInfo[] {
   const seenIds = new Set<string>()
   const models: LlmModelInfo[] = []
-  for (const rawName of modelNames) {
+  for (const rawEntry of modelEntries) {
+    const rawName = typeof rawEntry === 'string' ? rawEntry : rawEntry.id
     const modelName = normalizeOpenAIModelName(providerId, rawName)
     if (modelName.length === 0) continue
     const canonicalId = `${providerId}/${modelName}`
     if (seenIds.has(canonicalId)) continue
     seenIds.add(canonicalId)
+    const baseCapabilities = inferModelCapabilities(modelName)
+    const capabilities: LlmModelCapabilities =
+      typeof rawEntry === 'string'
+        ? baseCapabilities
+        : Object.freeze({
+            contextWindow: rawEntry.contextWindow ?? baseCapabilities.contextWindow,
+            maxOutputTokens: rawEntry.maxOutputTokens ?? baseCapabilities.maxOutputTokens,
+            supportsVision: rawEntry.supportsVision ?? baseCapabilities.supportsVision,
+            supportsTools: rawEntry.supportsTools ?? baseCapabilities.supportsTools,
+            supportsThinking: rawEntry.supportsThinking ?? baseCapabilities.supportsThinking,
+            supportsPromptCache:
+              rawEntry.supportsPromptCache ?? baseCapabilities.supportsPromptCache,
+          })
     models.push(
       Object.freeze({
         id: canonicalId,
         providerId,
-        displayName: modelName,
-        capabilities: inferModelCapabilities(modelName),
+        displayName: typeof rawEntry === 'string' ? modelName : (rawEntry.displayName ?? modelName),
+        capabilities,
       }),
     )
   }

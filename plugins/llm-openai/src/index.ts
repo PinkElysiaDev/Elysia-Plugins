@@ -24,6 +24,8 @@ export {
   DEFAULT_OPENAI_PROVIDER_ID,
   DEFAULT_OPENAI_REQUEST_TIMEOUT_MS,
   normalizeOpenAIModelName,
+  type OpenAIModelEntry,
+  OpenAIModelEntrySchema,
   type OpenAIProviderConfig,
   type OpenAIProviderConfigInput,
   OpenAIProviderConfigSchema,

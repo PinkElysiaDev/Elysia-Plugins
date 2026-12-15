@@ -45,44 +45,54 @@ const MCP_SERVER_CAPABILITY_PREFIX = 'mcp:'
 const MCP_TOOL_CAPABILITY_PREFIX = 'tool:'
 const ADMIN_DEFAULT_TIER = 'admin' as const
 
-const EmptyInputSchema = z.object({}).strict()
+const EmptyInputSchema = z.object({}).strict().prefault({})
 const ReloadServerInputSchema = z.object({ serverId: z.string().trim().min(1) }).strict()
 
-const ServerStatusOutputSchema = z.object({
-  id: z.string(),
-  state: z.string(),
-  generation: z.number().int(),
-  toolCount: z.number().int(),
-  lastError: z.string().optional(),
-})
+const ServerStatusOutputSchema = z
+  .object({
+    id: z.string(),
+    state: z.string(),
+    generation: z.number().int(),
+    toolCount: z.number().int(),
+    lastError: z.string().optional(),
+  })
+  .strict()
 
-const ListServersOutputSchema = z.object({
-  servers: z.array(ServerStatusOutputSchema),
-})
+const ListServersOutputSchema = z
+  .object({
+    servers: z.array(ServerStatusOutputSchema),
+  })
+  .strict()
 
-const SwapIssueOutputSchema = z.object({
-  code: z.string(),
-  toolName: z.string(),
-  qualifiedName: z.string().optional(),
-  reason: z.string(),
-})
+const SwapIssueOutputSchema = z
+  .object({
+    code: z.string(),
+    toolName: z.string(),
+    qualifiedName: z.string().optional(),
+    reason: z.string(),
+  })
+  .strict()
 
 const ReloadServerOutputSchema = z.discriminatedUnion('ok', [
-  z.object({
-    ok: z.literal(true),
-    serverId: z.string(),
-    generation: z.number().int(),
-    previousGeneration: z.number().int(),
-    toolCount: z.number().int(),
-  }),
-  z.object({
-    ok: z.literal(false),
-    serverId: z.string(),
-    attemptedGeneration: z.number().int(),
-    activeGeneration: z.number().int(),
-    rolledBack: z.literal(true),
-    issues: z.array(SwapIssueOutputSchema),
-  }),
+  z
+    .object({
+      ok: z.literal(true),
+      serverId: z.string(),
+      generation: z.number().int(),
+      previousGeneration: z.number().int(),
+      toolCount: z.number().int(),
+    })
+    .strict(),
+  z
+    .object({
+      ok: z.literal(false),
+      serverId: z.string(),
+      attemptedGeneration: z.number().int(),
+      activeGeneration: z.number().int(),
+      rolledBack: z.literal(true),
+      issues: z.array(SwapIssueOutputSchema),
+    })
+    .strict(),
 ])
 
 /** Minimal structural PermissionService seam softly probed via `ctx.get('permissions', true)`. */
@@ -251,6 +261,14 @@ export class McpPluginService extends Service implements McpManagerApi {
     await this.serviceCtx.effect(async () => {
       const logger = this.serviceCtx.logger(MCP_LOGGER_SCOPE)
       const agent = this.serviceCtx.agent
+      if (
+        typeof agent.getToolRegistry !== 'function' ||
+        typeof agent.attachMcpProvider !== 'function'
+      ) {
+        throw new Error(
+          'McpPluginService requires ctx.agent with getToolRegistry() and attachMcpProvider()',
+        )
+      }
       const toolRegistry = agent.getToolRegistry()
 
       const manager = new McpManager({
@@ -260,7 +278,7 @@ export class McpPluginService extends Service implements McpManagerApi {
         logger,
         transportFactory: this.runtimeOptions.transportFactory,
         resolveHeaders: this.runtimeOptions.resolveHeaders,
-        isInActiveTurn: () => agent.isInActiveTurn(),
+        isInActiveTurn: () => agent.isInActiveTurn?.() ?? false,
       })
 
       this.managerInstance = manager

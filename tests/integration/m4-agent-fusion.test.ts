@@ -276,7 +276,7 @@ function buildM4StackHandle(workspace: TempWorkspace, bootstrap: BootstrapResult
     permissions: kernel.root.permissions,
     runtime: kernel.root.runtime,
     commands: kernel.root.commands,
-    agent: kernel.root.agent,
+    agent: kernel.root.agent as unknown as AgentService,
     fusion: kernel.root.fusion,
     async shutdown(): Promise<ShutdownReport | undefined> {
       if (kernel.isShuttingDown()) return undefined

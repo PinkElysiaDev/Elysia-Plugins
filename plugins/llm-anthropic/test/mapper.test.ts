@@ -60,8 +60,9 @@ function createBaseRequest(overrides?: Partial<LlmStreamRequest>): LlmStreamRequ
 }
 
 describe('Anthropic config schema and endpoint resolution', () => {
-  it('materializes Zod v4 defaults via prefault and rejects non-HTTP URLs', () => {
-    const parsed = AnthropicProviderConfigSchema.parse({})
+  it('materializes Zod v4 defaults via prefault, requires apiKey, and rejects non-HTTP URLs', () => {
+    expect(() => AnthropicProviderConfigSchema.parse({})).toThrow()
+    const parsed = AnthropicProviderConfigSchema.parse({ apiKey: 'sk-ant-test' })
     expect(parsed.baseUrl).toBe(DEFAULT_ANTHROPIC_BASE_URL)
     expect(parsed.anthropicVersion).toBe(DEFAULT_ANTHROPIC_API_VERSION)
     expect(parsed.thinkingBudgetTokens).toEqual({
@@ -70,19 +71,39 @@ describe('Anthropic config schema and endpoint resolution', () => {
       high: THINKING_BUDGET_HIGH,
     })
 
-    expect(() => AnthropicProviderConfigSchema.parse({ baseUrl: 'javascript:alert(1)' })).toThrow()
-    expect(() => AnthropicProviderConfigSchema.parse({ baseUrl: 'file:///etc/passwd' })).toThrow()
     expect(() =>
-      AnthropicProviderConfigSchema.parse({ providerId: 'bad/id', models: ['m1'] }),
+      AnthropicProviderConfigSchema.parse({
+        apiKey: 'sk-ant-test',
+        baseUrl: 'javascript:alert(1)',
+      }),
     ).toThrow()
     expect(() =>
-      AnthropicProviderConfigSchema.parse({ providerId: 'bad id', models: ['m1'] }),
-    ).toThrow()
-    expect(() =>
-      AnthropicProviderConfigSchema.parse({ providerId: 'anthropic', models: ['anthropic/'] }),
+      AnthropicProviderConfigSchema.parse({ apiKey: 'sk-ant-test', baseUrl: 'file:///etc/passwd' }),
     ).toThrow()
     expect(() =>
       AnthropicProviderConfigSchema.parse({
+        apiKey: 'sk-ant-test',
+        providerId: 'bad/id',
+        models: ['m1'],
+      }),
+    ).toThrow()
+    expect(() =>
+      AnthropicProviderConfigSchema.parse({
+        apiKey: 'sk-ant-test',
+        providerId: 'bad id',
+        models: ['m1'],
+      }),
+    ).toThrow()
+    expect(() =>
+      AnthropicProviderConfigSchema.parse({
+        apiKey: 'sk-ant-test',
+        providerId: 'anthropic',
+        models: ['anthropic/'],
+      }),
+    ).toThrow()
+    expect(() =>
+      AnthropicProviderConfigSchema.parse({
+        apiKey: 'sk-ant-test',
         providerId: 'anthropic',
         models: [{ id: 'anthropic/   ' }],
       }),
@@ -106,6 +127,7 @@ describe('Anthropic config schema and endpoint resolution', () => {
 
   it('resolves canonical model catalog with capability overrides', () => {
     const config = AnthropicProviderConfigSchema.parse({
+      apiKey: 'sk-ant-deepseek',
       providerId: 'deepseek-anthropic',
       models: [
         'deepseek-chat',

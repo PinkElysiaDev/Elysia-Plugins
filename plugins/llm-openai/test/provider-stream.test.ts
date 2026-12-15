@@ -238,7 +238,7 @@ describe('@elysia-ai/llm-openai end-to-end streaming, secrets, errors & lifecycl
 
     const plugin = createLlmOpenAIPlugin({ fetchFn, now: () => FIXED_NOW_MS })
     const fiber = root.plugin(plugin, {
-      apiKeySecretName: 'openai_live',
+      apiKey: `\${secret:openai_live}`,
       wireApi: OpenAIWireApi.RESPONSES,
       organization: 'org-elysia',
       project: 'proj-core',
@@ -326,7 +326,7 @@ describe('@elysia-ai/llm-openai end-to-end streaming, secrets, errors & lifecycl
     const plugin = createLlmOpenAIPlugin({ fetchFn })
     await root.plugin(plugin, {
       providerId: 'openai',
-      apiKeySecretName: 'openai_live',
+      apiKey: `\${secret:openai_live}`,
       models: ['gpt-5'],
     })
     await root.plugin(plugin, {
@@ -399,7 +399,7 @@ describe('@elysia-ai/llm-openai end-to-end streaming, secrets, errors & lifecycl
 
     const plugin = createLlmOpenAIPlugin({ fetchFn })
     await root.plugin(plugin, {
-      apiKeySecretName: 'openai_rot',
+      apiKey: `\${secret:openai_rot}`,
       baseUrl: `https://svc:${baseUrlPassword}@api.openai.com/v1`,
       defaultHeaders: { 'X-Api-Key': customHeaderSecret },
       models: ['gpt-5'],
@@ -462,7 +462,7 @@ describe('@elysia-ai/llm-openai end-to-end streaming, secrets, errors & lifecycl
     }
 
     await root.plugin(createLlmOpenAIPlugin({ fetchFn, now: () => FIXED_NOW_MS }), {
-      apiKeySecretName: 'openai_k',
+      apiKey: `\${secret:openai_k}`,
       models: ['gpt-5'],
     })
 
@@ -565,7 +565,7 @@ describe('@elysia-ai/llm-openai end-to-end streaming, secrets, errors & lifecycl
     expect((preLiteralErr as ElysiaError).message).not.toContain(literalSecret)
 
     const preAbortStoreProvider = createOpenAIProvider({
-      config: { apiKeySecretName: 'openai_secret' },
+      config: { apiKey: `\${secret:openai_secret}` },
       getSecret: (key) => (key === 'openai_secret' ? storeSecret : undefined),
       fetchFn: async () => {
         fetchInvocations += 1
@@ -590,7 +590,7 @@ describe('@elysia-ai/llm-openai end-to-end streaming, secrets, errors & lifecycl
     expect((preStoreErr as ElysiaError).message).not.toContain(storeSecret)
 
     const preAbortMissingSecretProvider = createOpenAIProvider({
-      config: { apiKeySecretName: 'missing_secret' },
+      config: { apiKey: `\${secret:missing_secret}` },
       getSecret: () => undefined,
       fetchFn: async () => {
         fetchInvocations += 1
@@ -763,7 +763,7 @@ describe('@elysia-ai/llm-openai end-to-end streaming, secrets, errors & lifecycl
     }
 
     const fiber = root.plugin(createLlmOpenAIPlugin({ fetchFn }), {
-      apiKeySecretName: 'openai_unload',
+      apiKey: `\${secret:openai_unload}`,
       models: ['gpt-5'],
     })
     await fiber
@@ -869,7 +869,7 @@ describe('@elysia-ai/llm-openai end-to-end streaming, secrets, errors & lifecycl
       }),
       {
         providerId: 'openai',
-        apiKeySecretName: 'openai_len',
+        apiKey: `\${secret:openai_len}`,
         wireApi: OpenAIWireApi.RESPONSES,
         models: ['gpt-5'],
       },

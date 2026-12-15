@@ -198,17 +198,11 @@ describe('OpenAIProviderConfigSchema, endpoint URLs & secret resolution', () => 
     expect(sanitized).not.toContain('leak')
   })
 
-  it('resolves apiKeySecretName, secret placeholders, and env placeholders dynamically and rejects missing secrets', () => {
+  it('resolves secret placeholders and env placeholders dynamically and rejects missing secrets', () => {
     const secrets = new Map<string, string>([['openai_key', 'sk-from-store']])
     const getSecret = (key: string): string | undefined => secrets.get(key)
     const secretPlaceholder = (key: string): string => `$${`{secret:${key}}`}`
     const envPlaceholder = (key: string): string => `$${`{env:${key}}`}`
-
-    const byNameConfig = OpenAIProviderConfigSchema.parse({
-      apiKeySecretName: 'openai_key',
-      apiKey: 'sk-fallback-ignored',
-    })
-    expect(resolveOpenAIApiKey(byNameConfig, getSecret)).toBe('sk-from-store')
 
     const byRefConfig = OpenAIProviderConfigSchema.parse({
       apiKey: secretPlaceholder('openai_key'),
@@ -224,7 +218,9 @@ describe('OpenAIProviderConfigSchema, endpoint URLs & secret resolution', () => 
       delete process.env[envKey]
     }
 
-    const missingConfig = OpenAIProviderConfigSchema.parse({ apiKeySecretName: 'absent_secret' })
+    const missingConfig = OpenAIProviderConfigSchema.parse({
+      apiKey: secretPlaceholder('absent_secret'),
+    })
     expect(() => resolveOpenAIApiKey(missingConfig, getSecret)).toThrowError(
       expect.objectContaining({
         code: ConfigErrorCode.SECRET_NOT_FOUND,
@@ -235,19 +231,33 @@ describe('OpenAIProviderConfigSchema, endpoint URLs & secret resolution', () => 
 })
 
 describe('Model descriptors & 4-bucket mutually exclusive TokenUsageBuckets', () => {
-  it('builds canonical model descriptors with family-aware capabilities and prefix deduplication', () => {
+  it('builds canonical model descriptors with family-aware capabilities, structured overrides, and prefix deduplication', () => {
     const models = buildOpenAIModelList('openai', [
       'openai/gpt-5',
       'gpt-5',
       'gpt-4.1',
       'gpt-4o-mini',
+      {
+        id: 'custom-gateway',
+        displayName: 'Custom Gateway',
+        contextWindow: 64_000,
+        maxOutputTokens: 8_192,
+        supportsVision: false,
+      },
     ])
     expect(models.map((item) => item.id)).toEqual([
       'openai/gpt-5',
       'openai/gpt-4.1',
       'openai/gpt-4o-mini',
+      'openai/custom-gateway',
     ])
     expect(models[0]?.capabilities.supportsThinking).toBe(true)
+    expect(models[3]?.displayName).toBe('Custom Gateway')
+    expect(models[3]?.capabilities).toMatchObject({
+      contextWindow: 64_000,
+      maxOutputTokens: 8_192,
+      supportsVision: false,
+    })
     expect(models[1]?.capabilities.contextWindow).toBe(1_000_000)
     expect(models[2]?.capabilities.supportsVision).toBe(true)
     expect(models[2]?.capabilities.supportsThinking).toBe(false)

@@ -9,9 +9,7 @@ import {
   createFiveGateToolPipeline,
   createSpillStore,
   createToolRegistry,
-  decodeMemoryContent,
   EMPTY_SESSION_TOKEN_USAGE,
-  encodeMemoryContent,
   type FiveGateToolPipeline,
   GLOBAL_NAMESPACE_ID,
   type LlmToolDefinition,
@@ -115,23 +113,22 @@ class InMemorySpyMemoryService implements MemoryToolServiceFacade {
     this.upsertInputs.push(input)
     const coord = validateNamespaceCoordinate(input.namespaceType, input.namespaceId)
     const visibility = input.visibility ?? resolveDefaultMemoryVisibility(coord.type)
-    const encoded = encodeMemoryContent(input.content, coord.type, visibility)
-    const decoded = decodeMemoryContent(encoded, coord.type)
+    const cleanContent = input.content.trim()
     const entry: AgentMemoryEntry = Object.freeze({
       id: input.id ?? `mem-${String(this.nextId++)}`,
       namespaceType: coord.type,
       namespaceId: coord.id,
       category: input.category,
       title: input.title.trim(),
-      content: decoded.content,
-      visibility: decoded.visibility,
+      content: cleanContent,
+      visibility,
       confidence: input.confidence ?? 0.8,
       sourceSessionId: input.sourceSessionId ?? null,
       lastRecalledAt: null,
       createdAt: FIXED_TIMESTAMP_MS,
       updatedAt: FIXED_TIMESTAMP_MS,
     })
-    this.records.push({ entry, rawStoredContent: encoded })
+    this.records.push({ entry, rawStoredContent: cleanContent })
     return entry
   }
 
@@ -792,8 +789,8 @@ describe('core.spill_read tool', () => {
 describe('@elysia-ai/tools-core plugin wiring for memory & spill tools', () => {
   it('registers all 6 core tools against ctx.agent.{memory,spills}, executes via pipeline, and auto-unregisters on dispose', async () => {
     const parsedDefault = ToolsCoreConfigSchema.parse(undefined)
-    expect(parsedDefault.memory.isEnabled).toBe(true)
-    expect(parsedDefault.spillRead.isEnabled).toBe(true)
+    expect(parsedDefault.memory.enabled).toBe(true)
+    expect(parsedDefault.spillRead.enabled).toBe(true)
 
     const { kernel, agent } = await createM4ToolsKernel()
     const pluginFiber = await kernel.mountRootChild(
@@ -941,8 +938,8 @@ describe('@elysia-ai/tools-core plugin wiring for memory & spill tools', () => {
       RootChildGroup.BUSINESS,
       createToolsCorePlugin(),
       {
-        memory: { isEnabled: false },
-        spillRead: { isEnabled: false },
+        memory: { enabled: false },
+        spillRead: { enabled: false },
       },
     )
     const remainingNames = agent.listTools().map((tool) => tool.name)

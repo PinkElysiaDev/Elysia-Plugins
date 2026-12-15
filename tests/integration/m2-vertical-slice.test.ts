@@ -388,7 +388,7 @@ function buildM2StackHandle(workspace: TempWorkspace, bootstrap: BootstrapResult
     runtime: kernel.root.runtime,
     commands: kernel.root.commands,
     llm: kernel.root.llm,
-    agent: kernel.root.agent,
+    agent: kernel.root.agent as unknown as AgentService,
     fusion: kernel.root.fusion,
     async shutdown(): Promise<ShutdownReport | undefined> {
       if (kernel.isShuttingDown()) return undefined
@@ -507,7 +507,6 @@ function buildCrashedTurnEventBatch(
       ...base,
       type: AgentEventType.TURN_STARTED,
       surface: EventSurface.EPHEMERAL,
-      ignorable: 1,
       payload: { principal: CRASH_TESTER_PRINCIPAL },
       createdAt: baseTime,
     },
@@ -535,7 +534,6 @@ function buildCrashedTurnEventBatch(
       stepId: 'step-1',
       type: AgentEventType.TOOL_CALL,
       surface: EventSurface.APPEND,
-      ignorable: 0,
       payload: { toolCallId, toolName: 'inventory.sync', input: CRASH_TOOL_INPUT },
       createdAt: baseTime + STEP_OFFSET_TOOL_CALL,
     },

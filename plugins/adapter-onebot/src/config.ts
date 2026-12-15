@@ -131,65 +131,77 @@ export const ONEBOT_CAPABILITIES: BotCapabilities = Object.freeze({
 /**
  * Zod v4 schema for reverse WebSocket or HTTP webhook listener configuration.
  */
-export const OneBotListenConfigSchema = z.object({
-  host: z.string().min(1).default(DEFAULT_LISTEN_HOST),
-  port: z.number().int().min(MIN_PORT).max(MAX_PORT).default(DEFAULT_LISTEN_PORT),
-  path: z.string().min(1).default(DEFAULT_WS_REVERSE_PATH),
-  mountOnWebui: z.boolean().default(false),
-})
+export const OneBotListenConfigSchema = z
+  .object({
+    host: z.string().min(1).default(DEFAULT_LISTEN_HOST),
+    port: z.number().int().min(MIN_PORT).max(MAX_PORT).default(DEFAULT_LISTEN_PORT),
+    path: z.string().min(1).default(DEFAULT_WS_REVERSE_PATH),
+    mountOnWebui: z.boolean().default(false),
+  })
+  .strict()
 
 /**
  * Zod v4 schema for per-guild token bucket rate limiting and risk-control backoff.
  */
-export const OneBotRateLimitConfigSchema = z.object({
-  ratePerSec: z.number().positive().max(MAX_RATE_PER_SEC).default(DEFAULT_RATE_PER_SEC),
-  burst: z.number().int().min(1).max(MAX_BURST).default(DEFAULT_BURST),
-  maxQueuePerGuild: z
-    .number()
-    .int()
-    .min(1)
-    .max(MAX_QUEUE_LIMIT)
-    .default(DEFAULT_MAX_QUEUE_PER_GUILD),
-  riskBackoffBaseMs: z
-    .number()
-    .int()
-    .min(MIN_RISK_BACKOFF_MS)
-    .default(DEFAULT_RISK_BACKOFF_BASE_MS),
-  riskBackoffMaxMs: z.number().int().min(MIN_RISK_BACKOFF_MS).default(DEFAULT_RISK_BACKOFF_MAX_MS),
-})
+export const OneBotRateLimitConfigSchema = z
+  .object({
+    ratePerSec: z.number().positive().max(MAX_RATE_PER_SEC).default(DEFAULT_RATE_PER_SEC),
+    burst: z.number().int().min(1).max(MAX_BURST).default(DEFAULT_BURST),
+    maxQueuePerGuild: z
+      .number()
+      .int()
+      .min(1)
+      .max(MAX_QUEUE_LIMIT)
+      .default(DEFAULT_MAX_QUEUE_PER_GUILD),
+    riskBackoffBaseMs: z
+      .number()
+      .int()
+      .min(MIN_RISK_BACKOFF_MS)
+      .default(DEFAULT_RISK_BACKOFF_BASE_MS),
+    riskBackoffMaxMs: z
+      .number()
+      .int()
+      .min(MIN_RISK_BACKOFF_MS)
+      .default(DEFAULT_RISK_BACKOFF_MAX_MS),
+  })
+  .strict()
 
 /**
  * Zod v4 schema controlling inbound OneBot JSON/XML card phishing sanitization.
  */
-export const OneBotCardSecurityConfigSchema = z.object({
-  mode: z
-    .enum([CardSecurityMode.REDACT_SUMMARY, CardSecurityMode.DROP])
-    .default(CardSecurityMode.REDACT_SUMMARY),
-  allowRawCards: z.boolean().default(false),
-  maxCardBytes: z.number().int().min(MIN_CARD_BYTES).default(DEFAULT_MAX_CARD_BYTES),
-})
+export const OneBotCardSecurityConfigSchema = z
+  .object({
+    mode: z
+      .enum([CardSecurityMode.REDACT_SUMMARY, CardSecurityMode.DROP])
+      .default(CardSecurityMode.REDACT_SUMMARY),
+    allowRawCards: z.boolean().default(false),
+    maxCardBytes: z.number().int().min(MIN_CARD_BYTES).default(DEFAULT_MAX_CARD_BYTES),
+  })
+  .strict()
 
 /**
  * Zod v4 schema controlling temporary caching of short-lived OneBot CDN media URLs.
  */
-export const OneBotMediaCacheConfigSchema = z.object({
-  policy: z
-    .enum([MediaCachePolicy.OFF, MediaCachePolicy.ON_DEMAND, MediaCachePolicy.EAGER_SMALL])
-    .default(MediaCachePolicy.ON_DEMAND),
-  maxBytes: z.number().int().min(MIN_MEDIA_BYTES).default(DEFAULT_MEDIA_MAX_BYTES),
-  ttlMs: z.number().int().min(MIN_MEDIA_TTL_MS).default(DEFAULT_MEDIA_TTL_MS),
-  eagerThresholdBytes: z
-    .number()
-    .int()
-    .min(MIN_MEDIA_BYTES)
-    .default(DEFAULT_EAGER_MEDIA_THRESHOLD_BYTES),
-  fetchTimeoutMs: z
-    .number()
-    .int()
-    .min(MIN_FETCH_TIMEOUT_MS)
-    .default(DEFAULT_MEDIA_FETCH_TIMEOUT_MS),
-  allowedHosts: z.array(z.string().min(1)).default([...DEFAULT_ALLOWED_MEDIA_HOSTS]),
-})
+export const OneBotMediaCacheConfigSchema = z
+  .object({
+    policy: z
+      .enum([MediaCachePolicy.OFF, MediaCachePolicy.ON_DEMAND, MediaCachePolicy.EAGER_SMALL])
+      .default(MediaCachePolicy.ON_DEMAND),
+    maxBytes: z.number().int().min(MIN_MEDIA_BYTES).default(DEFAULT_MEDIA_MAX_BYTES),
+    ttlMs: z.number().int().min(MIN_MEDIA_TTL_MS).default(DEFAULT_MEDIA_TTL_MS),
+    eagerThresholdBytes: z
+      .number()
+      .int()
+      .min(MIN_MEDIA_BYTES)
+      .default(DEFAULT_EAGER_MEDIA_THRESHOLD_BYTES),
+    fetchTimeoutMs: z
+      .number()
+      .int()
+      .min(MIN_FETCH_TIMEOUT_MS)
+      .default(DEFAULT_MEDIA_FETCH_TIMEOUT_MS),
+    allowedHosts: z.array(z.string().min(1)).default([...DEFAULT_ALLOWED_MEDIA_HOSTS]),
+  })
+  .strict()
 
 function hasAllowedProtocol(rawUrl: string, allowedProtocols: readonly string[]): boolean {
   try {
@@ -281,6 +293,7 @@ export const OneBotConfigSchema = z
     cardSecurity: OneBotCardSecurityConfigSchema.prefault({}),
     mediaCache: OneBotMediaCacheConfigSchema.prefault({}),
   })
+  .strict()
   .superRefine((value, issueCtx) => {
     validateOneBotInboundSecurity(value, issueCtx)
     if (value.mode === OneBotMode.WS) {

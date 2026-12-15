@@ -482,12 +482,12 @@ describe('Telegram Bot API adapter (@elysia-ai/adapter-telegram)', () => {
     ])
     const config = TelegramConfigSchema.parse({
       mode: TelegramMode.WEBHOOK,
-      botTokenSecretKey: 'telegram.bot_token',
+      botToken: `\${secret:telegram.bot_token}`,
       webhook: {
         host: '127.0.0.1',
         port: 0,
         path: '/hooks/telegram',
-        secretTokenSecretKey: 'telegram.webhook_secret',
+        secretToken: `\${secret:telegram.webhook_secret}`,
         maxBodyBytes: SMALL_WEBHOOK_LIMIT_BYTES,
       },
     })

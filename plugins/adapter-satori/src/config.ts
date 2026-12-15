@@ -50,56 +50,64 @@ export type SatoriAdapterMode = (typeof SatoriAdapterMode)[keyof typeof SatoriAd
  *
  * Supports dynamic port `0` and marks `token` with `.meta({ secret: true })`.
  */
-export const SatoriAdapterServerConfigSchema = z.object({
-  host: z.string().min(1).default(DEFAULT_SATORI_HOST),
-  port: z.number().int().min(MIN_PORT).max(MAX_PORT).default(DEFAULT_SATORI_PORT),
-  basePath: z.string().default(DEFAULT_SATORI_BASE_PATH),
-  mountOnWebui: z.boolean().default(false),
-  token: z.string().trim().min(MIN_TOKEN_LENGTH).optional().meta({ secret: true }),
-  replayWindowMs: z
-    .number()
-    .int()
-    .min(MIN_REPLAY_WINDOW_MS)
-    .max(MAX_REPLAY_WINDOW_MS)
-    .default(DEFAULT_SATORI_REPLAY_WINDOW_MS),
-  maxBufferedEvents: z
-    .number()
-    .int()
-    .min(MIN_BUFFERED_EVENTS)
-    .max(MAX_BUFFERED_EVENTS)
-    .default(DEFAULT_SATORI_MAX_BUFFERED_EVENTS),
-  maxJsonBodyBytes: z.number().int().min(MIN_BYTES).default(DEFAULT_SATORI_MAX_JSON_BODY_BYTES),
-  maxMultipartBodyBytes: z
-    .number()
-    .int()
-    .min(MIN_BYTES)
-    .default(DEFAULT_SATORI_MAX_MULTIPART_BODY_BYTES),
-  proxyUrlAllowlist: z.array(z.url()).default([]),
-  maxProxyBytes: z.number().int().min(MIN_BYTES).default(DEFAULT_SATORI_MAX_PROXY_BYTES),
-  proxyTimeoutMs: z.number().int().min(MIN_TIMEOUT_MS).default(DEFAULT_SATORI_PROXY_TIMEOUT_MS),
-})
+export const SatoriAdapterServerConfigSchema = z
+  .object({
+    host: z.string().min(1).default(DEFAULT_SATORI_HOST),
+    port: z.number().int().min(MIN_PORT).max(MAX_PORT).default(DEFAULT_SATORI_PORT),
+    basePath: z.string().default(DEFAULT_SATORI_BASE_PATH),
+    mountOnWebui: z.boolean().default(false),
+    token: z.string().trim().min(MIN_TOKEN_LENGTH).optional().meta({ secret: true }),
+    replayWindowMs: z
+      .number()
+      .int()
+      .min(MIN_REPLAY_WINDOW_MS)
+      .max(MAX_REPLAY_WINDOW_MS)
+      .default(DEFAULT_SATORI_REPLAY_WINDOW_MS),
+    maxBufferedEvents: z
+      .number()
+      .int()
+      .min(MIN_BUFFERED_EVENTS)
+      .max(MAX_BUFFERED_EVENTS)
+      .default(DEFAULT_SATORI_MAX_BUFFERED_EVENTS),
+    maxJsonBodyBytes: z.number().int().min(MIN_BYTES).default(DEFAULT_SATORI_MAX_JSON_BODY_BYTES),
+    maxMultipartBodyBytes: z
+      .number()
+      .int()
+      .min(MIN_BYTES)
+      .default(DEFAULT_SATORI_MAX_MULTIPART_BODY_BYTES),
+    proxyUrlAllowlist: z.array(z.url()).default([]),
+    maxProxyBytes: z.number().int().min(MIN_BYTES).default(DEFAULT_SATORI_MAX_PROXY_BYTES),
+    proxyTimeoutMs: z.number().int().min(MIN_TIMEOUT_MS).default(DEFAULT_SATORI_PROXY_TIMEOUT_MS),
+  })
+  .strict()
 
 /**
  * Nested client configuration schema for `@elysia-ai/adapter-satori`.
  *
  * Marks `token` with `.meta({ secret: true })`.
  */
-export const SatoriAdapterClientConfigSchema = z.object({
-  endpoint: z.url().optional(),
-  token: z.string().trim().min(MIN_TOKEN_LENGTH).optional().meta({ secret: true }),
-  platformPrefix: z.string().min(1).max(MAX_PLATFORM_PREFIX_LENGTH).optional(),
-  heartbeatIntervalMs: z
-    .number()
-    .int()
-    .min(MIN_HEARTBEAT_INTERVAL_MS)
-    .default(DEFAULT_SATORI_HEARTBEAT_INTERVAL_MS),
-  heartbeatTimeoutMs: z
-    .number()
-    .int()
-    .min(MIN_TIMEOUT_MS)
-    .default(DEFAULT_SATORI_HEARTBEAT_TIMEOUT_MS),
-  requestTimeoutMs: z.number().int().min(MIN_TIMEOUT_MS).default(DEFAULT_SATORI_REQUEST_TIMEOUT_MS),
-})
+export const SatoriAdapterClientConfigSchema = z
+  .object({
+    endpoint: z.url().optional(),
+    token: z.string().trim().min(MIN_TOKEN_LENGTH).optional().meta({ secret: true }),
+    platformPrefix: z.string().min(1).max(MAX_PLATFORM_PREFIX_LENGTH).optional(),
+    heartbeatIntervalMs: z
+      .number()
+      .int()
+      .min(MIN_HEARTBEAT_INTERVAL_MS)
+      .default(DEFAULT_SATORI_HEARTBEAT_INTERVAL_MS),
+    heartbeatTimeoutMs: z
+      .number()
+      .int()
+      .min(MIN_TIMEOUT_MS)
+      .default(DEFAULT_SATORI_HEARTBEAT_TIMEOUT_MS),
+    requestTimeoutMs: z
+      .number()
+      .int()
+      .min(MIN_TIMEOUT_MS)
+      .default(DEFAULT_SATORI_REQUEST_TIMEOUT_MS),
+  })
+  .strict()
 
 function hasAllowedEndpointScheme(rawUrl: string): boolean {
   try {
@@ -123,6 +131,7 @@ export const SatoriAdapterConfigSchema = z
     server: SatoriAdapterServerConfigSchema.prefault({}),
     client: SatoriAdapterClientConfigSchema.prefault({}),
   })
+  .strict()
   .superRefine((value, issueCtx) => {
     const needsServer =
       value.mode === SatoriAdapterMode.SERVER || value.mode === SatoriAdapterMode.BOTH

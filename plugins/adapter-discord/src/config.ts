@@ -64,43 +64,51 @@ const VALID_OPTION_TYPE_VALUES = Object.values(DiscordApplicationCommandOptionTy
 ]
 
 /** Synchronous Zod v4 schema for a Discord Slash Command choice entry. */
-export const DiscordSlashCommandChoiceSchema = z.object({
-  name: z.string().min(1).max(MAX_SLASH_DESCRIPTION_LENGTH),
-  value: z.union([z.string().min(1), z.number()]),
-})
+export const DiscordSlashCommandChoiceSchema = z
+  .object({
+    name: z.string().min(1).max(MAX_SLASH_DESCRIPTION_LENGTH),
+    value: z.union([z.string().min(1), z.number()]),
+  })
+  .strict()
 
 /** Synchronous Zod v4 schema for a recursive Discord Slash Command option. */
 export const DiscordSlashCommandOptionSchema: z.ZodType<DiscordSlashCommandOptionDefinition> =
   z.lazy(() =>
-    z.object({
-      name: z.string().min(1).max(MAX_SLASH_NAME_LENGTH).regex(SLASH_NAME_PATTERN),
-      description: z.string().min(1).max(MAX_SLASH_DESCRIPTION_LENGTH),
-      type: z.union(
-        VALID_OPTION_TYPE_VALUES.map((optionType) => z.literal(optionType)) as [
-          z.ZodLiteral<DiscordApplicationCommandOptionType>,
-          z.ZodLiteral<DiscordApplicationCommandOptionType>,
-          ...z.ZodLiteral<DiscordApplicationCommandOptionType>[],
-        ],
-      ),
-      required: z.boolean().optional(),
-      choices: z.array(DiscordSlashCommandChoiceSchema).optional(),
-      options: z.array(DiscordSlashCommandOptionSchema).optional(),
-    }),
+    z
+      .object({
+        name: z.string().min(1).max(MAX_SLASH_NAME_LENGTH).regex(SLASH_NAME_PATTERN),
+        description: z.string().min(1).max(MAX_SLASH_DESCRIPTION_LENGTH),
+        type: z.union(
+          VALID_OPTION_TYPE_VALUES.map((optionType) => z.literal(optionType)) as [
+            z.ZodLiteral<DiscordApplicationCommandOptionType>,
+            z.ZodLiteral<DiscordApplicationCommandOptionType>,
+            ...z.ZodLiteral<DiscordApplicationCommandOptionType>[],
+          ],
+        ),
+        required: z.boolean().optional(),
+        choices: z.array(DiscordSlashCommandChoiceSchema).optional(),
+        options: z.array(DiscordSlashCommandOptionSchema).optional(),
+      })
+      .strict(),
   )
 
 /** Synchronous Zod v4 schema for a declarative Discord Slash Command definition. */
-export const DiscordSlashCommandSchema: z.ZodType<DiscordSlashCommandDefinition> = z.object({
-  name: z.string().min(1).max(MAX_SLASH_NAME_LENGTH).regex(SLASH_NAME_PATTERN),
-  description: z.string().min(1).max(MAX_SLASH_DESCRIPTION_LENGTH),
-  options: z.array(DiscordSlashCommandOptionSchema).optional(),
-  dm_permission: z.boolean().optional(),
-})
+export const DiscordSlashCommandSchema: z.ZodType<DiscordSlashCommandDefinition> = z
+  .object({
+    name: z.string().min(1).max(MAX_SLASH_NAME_LENGTH).regex(SLASH_NAME_PATTERN),
+    description: z.string().min(1).max(MAX_SLASH_DESCRIPTION_LENGTH),
+    options: z.array(DiscordSlashCommandOptionSchema).optional(),
+    dm_permission: z.boolean().optional(),
+  })
+  .strict()
 
 /** Synchronous Zod v4 schema for opt-in Discord privileged Gateway intent toggles. */
-export const DiscordPrivilegedIntentsConfigSchema = z.object({
-  messageContent: z.boolean().default(false),
-  guildMembers: z.boolean().default(false),
-})
+export const DiscordPrivilegedIntentsConfigSchema = z
+  .object({
+    messageContent: z.boolean().default(false),
+    guildMembers: z.boolean().default(false),
+  })
+  .strict()
 
 /** Synchronous Zod v4 schema for Discord Gateway v10 transport and heartbeat settings. */
 export const DiscordGatewayConfigSchema = z
@@ -124,6 +132,7 @@ export const DiscordGatewayConfigSchema = z
       .enum([DiscordComponentAckMode.DEFERRED_UPDATE, DiscordComponentAckMode.NONE])
       .default(DiscordComponentAckMode.DEFERRED_UPDATE),
   })
+  .strict()
   .superRefine((value, issueCtx) => {
     if (value.url !== undefined && !hasAllowedProtocol(value.url, ALLOWED_WS_PROTOCOLS)) {
       issueCtx.addIssue({
@@ -149,34 +158,38 @@ export const DiscordGatewayConfigSchema = z
   })
 
 /** Synchronous Zod v4 schema for Discord REST per-route rate limiting and `429` retries. */
-export const DiscordRateLimitConfigSchema = z.object({
-  maxRetries: z
-    .number()
-    .int()
-    .nonnegative()
-    .max(MAX_RATE_LIMIT_RETRIES)
-    .default(DISCORD_DEFAULT_MAX_RATE_LIMIT_RETRIES),
-  defaultRetryAfterMs: z
-    .number()
-    .int()
-    .min(MIN_RETRY_AFTER_MS)
-    .default(DISCORD_DEFAULT_RETRY_AFTER_MS),
-  maxRetryAfterMs: z
-    .number()
-    .int()
-    .min(MIN_RETRY_AFTER_MS)
-    .default(DISCORD_DEFAULT_MAX_RETRY_AFTER_MS),
-})
+export const DiscordRateLimitConfigSchema = z
+  .object({
+    maxRetries: z
+      .number()
+      .int()
+      .nonnegative()
+      .max(MAX_RATE_LIMIT_RETRIES)
+      .default(DISCORD_DEFAULT_MAX_RATE_LIMIT_RETRIES),
+    defaultRetryAfterMs: z
+      .number()
+      .int()
+      .min(MIN_RETRY_AFTER_MS)
+      .default(DISCORD_DEFAULT_RETRY_AFTER_MS),
+    maxRetryAfterMs: z
+      .number()
+      .int()
+      .min(MIN_RETRY_AFTER_MS)
+      .default(DISCORD_DEFAULT_MAX_RETRY_AFTER_MS),
+  })
+  .strict()
 
 /** Synchronous Zod v4 schema for Discord in-place streaming edit throttling. */
-export const DiscordStreamingConfigSchema = z.object({
-  minEditIntervalMs: z
-    .number()
-    .int()
-    .nonnegative()
-    .max(MAX_STREAMING_EDIT_INTERVAL_MS)
-    .default(DISCORD_DEFAULT_MIN_EDIT_INTERVAL_MS),
-})
+export const DiscordStreamingConfigSchema = z
+  .object({
+    minEditIntervalMs: z
+      .number()
+      .int()
+      .nonnegative()
+      .max(MAX_STREAMING_EDIT_INTERVAL_MS)
+      .default(DISCORD_DEFAULT_MIN_EDIT_INTERVAL_MS),
+  })
+  .strict()
 
 /**
  * Complete synchronous Zod v4 configuration schema for `@elysia-ai/adapter-discord`.
@@ -186,8 +199,7 @@ export const DiscordStreamingConfigSchema = z.object({
  */
 export const DiscordConfigSchema = z
   .object({
-    token: z.string().min(1).optional().meta({ secret: true }),
-    tokenSecretName: z.string().min(1).optional(),
+    token: z.string().min(1).meta({ secret: true }),
     applicationId: z.string().min(1).optional(),
     apiBaseUrl: z.url().default(DISCORD_DEFAULT_API_BASE_URL),
     requestTimeoutMs: z
@@ -201,12 +213,13 @@ export const DiscordConfigSchema = z
     rateLimit: DiscordRateLimitConfigSchema.prefault({}),
     streaming: DiscordStreamingConfigSchema.prefault({}),
   })
+  .strict()
   .superRefine((value, issueCtx) => {
-    if (value.token === undefined && value.tokenSecretName === undefined) {
+    if (value.token.trim().length === 0) {
       issueCtx.addIssue({
         code: 'custom',
         path: ['token'],
-        message: 'Discord adapter requires either token or tokenSecretName',
+        message: 'Discord adapter requires a non-empty token',
       })
     }
     if (!hasAllowedProtocol(value.apiBaseUrl, ALLOWED_HTTP_PROTOCOLS)) {
@@ -272,10 +285,7 @@ export function createDiscordSecretLookup(ctx: Context): SecretLookupFn {
  * Dynamically resolve the active Discord Bot token for a single REST request or Gateway
  * handshake without caching plaintext credentials in long-lived adapter fields.
  *
- * Resolution priority:
- * 1. Explicit `config.tokenSecretName` queried via `getSecret()` (`ctx.config.getSecret`);
- * 2. `${secret:key}` or `${env:VAR}` placeholder inside `config.token`;
- * 3. Pre-resolved literal `config.token`.
+ * Supports `${secret:key}` / `${env:VAR}` placeholders as well as Core pre-resolved `config.token`.
  *
  * @param config - Validated {@link DiscordConfig}.
  * @param getSecret - Dynamic secret lookup backed by `ctx.config.getSecret()`.
@@ -283,19 +293,7 @@ export function createDiscordSecretLookup(ctx: Context): SecretLookupFn {
  * @throws {ElysiaError} With `CONFIG_SECRET_NOT_FOUND` (500) if missing or empty.
  */
 export function resolveDiscordBotToken(config: DiscordConfig, getSecret?: SecretLookupFn): string {
-  if (config.tokenSecretName !== undefined) {
-    const secret = getSecret?.(config.tokenSecretName)?.trim()
-    if (secret !== undefined && secret.length > 0) return secret
-    throw createMissingSecretError(
-      `Discord bot token secret "${config.tokenSecretName}" is not configured`,
-    )
-  }
-
   const rawToken = config.token
-  if (rawToken === undefined) {
-    throw createMissingSecretError('Discord bot token is not configured')
-  }
-
   const secretRef = parseExactSecretReference(rawToken)
   if (secretRef === undefined) {
     const trimmed = rawToken.trim()
