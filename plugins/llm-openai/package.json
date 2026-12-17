@@ -1,5 +1,5 @@
 {
-  "name": "@elysia-ai/llm-openai",
+  "name": "@elysia-ai/plugin-llm-openai",
   "version": "0.1.0",
   "description": "Elysia-AI official OpenAI Responses and Chat Completions LLM provider plugin",
   "type": "module",
@@ -17,7 +17,7 @@
     "node": ">=24.9.0"
   },
   "scripts": {
-    "build": "tsdown src/index.ts --dts --format esm --clean",
+    "build": "tsdown src/index.ts --dts --format esm --clean && tsdown src/ui/config.ts --format esm --out-dir dist/ui --no-dts",
     "typecheck": "tsc --noEmit"
   },
   "tsdown": {
@@ -28,13 +28,19 @@
     "kind": "provider",
     "displayName": "OpenAI / OpenAI-Compatible 模型提供方",
     "description": "接入 OpenAI Responses / Chat Completions 协议及各类兼容推理网关",
-    "category": "agent",
+    "category": "llm",
     "minEngineVersion": ">=0.1.0",
     "services": {
       "inject": [
         "llm",
         "config"
       ]
+    },
+    "reusable": true,
+    "ui": {
+      "mode": "hybrid",
+      "entry": "./dist/ui/config.js",
+      "sandbox": "inline-esm"
     }
   },
   "dependencies": {

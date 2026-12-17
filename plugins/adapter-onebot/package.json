@@ -1,5 +1,5 @@
 {
-  "name": "@elysia-ai/adapter-onebot",
+  "name": "@elysia-ai/plugin-adapter-onebot",
   "version": "0.1.0",
   "description": "Elysia-AI official OneBot v11 protocol adapter plugin",
   "type": "module",
@@ -37,7 +37,8 @@
       "optional": [
         "webui"
       ]
-    }
+    },
+    "reusable": true
   },
   "dependencies": {
     "@elysia-ai/kernel": "link:../../../Elysia-AI/packages/kernel",

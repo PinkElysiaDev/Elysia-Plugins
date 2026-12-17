@@ -1,5 +1,5 @@
 /**
- * Public entrypoint for `@elysia-ai/adapter-discord`: first-class Discord Gateway v10
+ * Public entrypoint for `@elysia-ai/plugin-adapter-discord`: first-class Discord Gateway v10
  * and REST API v10 adapter plugin supporting Threads, ActionRow buttons, Embed cards,
  * Slash Commands, throttled streaming edits, and per-route rate-limit backoff.
  */
@@ -165,7 +165,7 @@ export type {
 const LIFECYCLE_EFFECT_LABEL = 'adapter-discord:abort-signal'
 
 /**
- * Declarative Elysia-AI L6 plugin mounting `@elysia-ai/adapter-discord` onto `ctx.protocol`.
+ * Declarative Elysia-AI L6 plugin mounting `@elysia-ai/plugin-adapter-discord` onto `ctx.protocol`.
  */
 export const discordAdapterPlugin: PluginDefinition<DiscordConfig> = definePlugin({
   name: 'adapter-discord',

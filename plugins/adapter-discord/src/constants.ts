@@ -1,14 +1,14 @@
 /**
  * Authoritative Discord API v10 and Gateway v10 wire constants, capability baseline,
- * and protocol identifiers for `@elysia-ai/adapter-discord`.
+ * and protocol identifiers for `@elysia-ai/plugin-adapter-discord`.
  */
 
 import type { BotCapabilities } from '@elysia-ai/protocol'
 
-/** Canonical workspace package identifier for `@elysia-ai/adapter-discord`. */
-export const DISCORD_ADAPTER_PACKAGE_NAME = '@elysia-ai/adapter-discord' as const
+/** Canonical workspace package identifier for `@elysia-ai/plugin-adapter-discord`. */
+export const DISCORD_ADAPTER_PACKAGE_NAME = '@elysia-ai/plugin-adapter-discord' as const
 
-/** Canonical platform key registered by `@elysia-ai/adapter-discord`. */
+/** Canonical platform key registered by `@elysia-ai/plugin-adapter-discord`. */
 export const DISCORD_PLATFORM_KEY = 'discord' as const
 
 /** Supported Discord REST and Gateway protocol version. */

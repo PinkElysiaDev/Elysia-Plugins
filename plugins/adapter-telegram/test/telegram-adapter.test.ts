@@ -278,7 +278,7 @@ function createWebuiPublicAppHost(): {
   }
 }
 
-describe('Telegram Bot API adapter (@elysia-ai/adapter-telegram)', () => {
+describe('Telegram Bot API adapter (@elysia-ai/plugin-adapter-telegram)', () => {
   let kernel: KernelHandle
 
   beforeEach(async () => {

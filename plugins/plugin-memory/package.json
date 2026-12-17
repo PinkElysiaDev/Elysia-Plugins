@@ -46,7 +46,8 @@
         "llm",
         "webui"
       ]
-    }
+    },
+    "reusable": false
   },
   "dependencies": {
     "@elysia-ai/agent": "link:../../../Elysia-AI/packages/agent",

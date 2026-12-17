@@ -1,5 +1,5 @@
 {
-  "name": "@elysia-ai/adapter-satori",
+  "name": "@elysia-ai/plugin-adapter-satori",
   "version": "0.1.0",
   "description": "Elysia-AI official Satori v1 bidirectional federation adapter plugin (Server + Client)",
   "type": "module",
@@ -37,7 +37,8 @@
       "optional": [
         "webui"
       ]
-    }
+    },
+    "reusable": true
   },
   "dependencies": {
     "@elysia-ai/kernel": "link:../../../Elysia-AI/packages/kernel",

@@ -1,5 +1,5 @@
 /**
- * Public entrypoint for `@elysia-ai/adapter-onebot`: first-class OneBot 11 QQ adapter
+ * Public entrypoint for `@elysia-ai/plugin-adapter-onebot`: first-class OneBot 11 QQ adapter
  * plugin supporting Forward WS, Reverse WS, and HTTP modes, lossless CQ-code / Array
  * translation, card phishing sanitization, echo correlation, and per-guild rate limiting.
  */
@@ -98,13 +98,13 @@ export {
   resolveRateLimitBucketKey,
 } from './rate-limiter.ts'
 
-/** Canonical workspace package identifier for `@elysia-ai/adapter-onebot`. */
-export const ADAPTER_ONEBOT_PACKAGE_NAME = '@elysia-ai/adapter-onebot' as const
+/** Canonical workspace package identifier for `@elysia-ai/plugin-adapter-onebot`. */
+export const ADAPTER_ONEBOT_PACKAGE_NAME = '@elysia-ai/plugin-adapter-onebot' as const
 
 const LIFECYCLE_EFFECT_LABEL = 'adapter-onebot:abort-signal'
 
 /**
- * Declarative Elysia-AI L6 plugin mounting `@elysia-ai/adapter-onebot` onto `ctx.protocol`.
+ * Declarative Elysia-AI L6 plugin mounting `@elysia-ai/plugin-adapter-onebot` onto `ctx.protocol`.
  */
 export const oneBotAdapterPlugin: PluginDefinition<OneBotConfig> = definePlugin({
   name: 'adapter-onebot',

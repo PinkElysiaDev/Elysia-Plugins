@@ -401,7 +401,7 @@ async function postSignedWebhook(url: string, payload: unknown): Promise<Respons
   return fetch(url, { method: 'POST', headers: req.headers, body: req.body })
 }
 
-describe('Lark Open Platform adapter (@elysia-ai/adapter-lark)', () => {
+describe('Lark Open Platform adapter (@elysia-ai/plugin-adapter-lark)', () => {
   let kernel: KernelHandle
 
   beforeEach(async () => {

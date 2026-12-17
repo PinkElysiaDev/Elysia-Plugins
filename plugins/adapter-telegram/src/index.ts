@@ -1,5 +1,5 @@
 /**
- * Public entrypoint for `@elysia-ai/adapter-telegram`: official L6 Telegram Bot API
+ * Public entrypoint for `@elysia-ai/plugin-adapter-telegram`: official L6 Telegram Bot API
  * adapter plugin supporting long-polling and authenticated webhook modes, throttled
  * deduplicated `editMessageText` streaming, `inline_keyboard` approval interactions,
  * Forum Topic threads, HTML injection escaping, and `setMyCommands` slash sync.
@@ -129,16 +129,16 @@ export {
   type TelegramVoice,
 } from './types.ts'
 
-/** Canonical workspace package identifier for `@elysia-ai/adapter-telegram`. */
-export const TELEGRAM_ADAPTER_PACKAGE_NAME = '@elysia-ai/adapter-telegram' as const
+/** Canonical workspace package identifier for `@elysia-ai/plugin-adapter-telegram`. */
+export const TELEGRAM_ADAPTER_PACKAGE_NAME = '@elysia-ai/plugin-adapter-telegram' as const
 
-/** Canonical platform key registered by `@elysia-ai/adapter-telegram`. */
+/** Canonical platform key registered by `@elysia-ai/plugin-adapter-telegram`. */
 export const TELEGRAM_PLATFORM_KEY = TELEGRAM_PLATFORM
 
 const LIFECYCLE_EFFECT_LABEL = 'adapter-telegram:abort-signal'
 
 /**
- * Declarative Elysia-AI L6 plugin mounting `@elysia-ai/adapter-telegram` onto `ctx.protocol`.
+ * Declarative Elysia-AI L6 plugin mounting `@elysia-ai/plugin-adapter-telegram` onto `ctx.protocol`.
  */
 export const telegramAdapterPlugin: PluginDefinition<TelegramConfig> = definePlugin({
   name: 'adapter-telegram',

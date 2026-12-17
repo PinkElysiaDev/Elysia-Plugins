@@ -1,5 +1,5 @@
 {
-  "name": "@elysia-ai/adapter-lark",
+  "name": "@elysia-ai/plugin-adapter-lark",
   "version": "0.1.0",
   "description": "Elysia-AI official Lark/Feishu Open Platform adapter plugin (long-connection WS, webhook, Interactive Card v2, streaming patch)",
   "type": "module",
@@ -37,7 +37,8 @@
       "optional": [
         "webui"
       ]
-    }
+    },
+    "reusable": true
   },
   "dependencies": {
     "@elysia-ai/kernel": "link:../../../Elysia-AI/packages/kernel",

@@ -1,5 +1,5 @@
 {
-  "name": "@elysia-ai/adapter-telegram",
+  "name": "@elysia-ai/plugin-adapter-telegram",
   "version": "0.1.0",
   "description": "Elysia-AI official Telegram Bot API adapter plugin (long-polling, webhook, inline buttons, forum topics, streaming edit)",
   "type": "module",
@@ -37,7 +37,8 @@
       "optional": [
         "webui"
       ]
-    }
+    },
+    "reusable": true
   },
   "dependencies": {
     "@elysia-ai/kernel": "link:../../../Elysia-AI/packages/kernel",

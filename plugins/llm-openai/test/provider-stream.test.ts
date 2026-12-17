@@ -123,7 +123,7 @@ function createSimpleUserRequest(modelId: string, signal: AbortSignal) {
   } as const
 }
 
-describe('@elysia-ai/llm-openai end-to-end streaming, secrets, errors & lifecycle', () => {
+describe('@elysia-ai/plugin-llm-openai end-to-end streaming, secrets, errors & lifecycle', () => {
   const activeKernels: KernelHandle[] = []
 
   afterEach(async () => {

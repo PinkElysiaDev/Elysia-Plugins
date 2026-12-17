@@ -1,5 +1,5 @@
 {
-  "name": "@elysia-ai/llm-anthropic",
+  "name": "@elysia-ai/plugin-llm-anthropic",
   "version": "0.1.0",
   "description": "Elysia-AI official Anthropic Messages LLM provider plugin",
   "type": "module",
@@ -28,14 +28,15 @@
     "kind": "provider",
     "displayName": "Anthropic Messages 模型提供方",
     "description": "接入 Anthropic Messages 协议及兼容端点（支持思考块、流式工具与 4 桶 Token 计量）",
-    "category": "agent",
+    "category": "llm",
     "minEngineVersion": ">=0.1.0",
     "services": {
       "inject": [
         "llm",
         "config"
       ]
-    }
+    },
+    "reusable": true
   },
   "dependencies": {
     "@elysia-ai/agent": "link:../../../Elysia-AI/packages/agent",

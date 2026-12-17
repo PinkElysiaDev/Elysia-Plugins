@@ -1,5 +1,5 @@
 {
-  "name": "@elysia-ai/adapter-discord",
+  "name": "@elysia-ai/plugin-adapter-discord",
   "version": "0.1.0",
   "description": "Elysia-AI official Discord Gateway & REST adapter plugin (Gateway WS, Threads, ActionRow buttons, Embeds, streaming edit)",
   "type": "module",
@@ -34,7 +34,8 @@
       "inject": [
         "protocol"
       ]
-    }
+    },
+    "reusable": true
   },
   "dependencies": {
     "@elysia-ai/kernel": "link:../../../Elysia-AI/packages/kernel",

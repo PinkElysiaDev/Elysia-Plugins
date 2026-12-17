@@ -786,7 +786,7 @@ describe('core.spill_read tool', () => {
   })
 })
 
-describe('@elysia-ai/tools-core plugin wiring for memory & spill tools', () => {
+describe('@elysia-ai/plugin-tools-core plugin wiring for memory & spill tools', () => {
   it('registers all 6 core tools against ctx.agent.{memory,spills}, executes via pipeline, and auto-unregisters on dispose', async () => {
     const parsedDefault = ToolsCoreConfigSchema.parse(undefined)
     expect(parsedDefault.memory.enabled).toBe(true)

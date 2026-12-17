@@ -1,6 +1,6 @@
 /**
  * Telegram Bot API wire-format types, command synchronization descriptors, and
- * injectable transport signatures for `@elysia-ai/adapter-telegram`.
+ * injectable transport signatures for `@elysia-ai/plugin-adapter-telegram`.
  */
 
 import type { CancellableOptions } from '@elysia-ai/kernel'

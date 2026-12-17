@@ -1,5 +1,5 @@
 /**
- * Public entrypoint for `@elysia-ai/adapter-lark`: official Lark/Feishu Open Platform
+ * Public entrypoint for `@elysia-ai/plugin-adapter-lark`: official Lark/Feishu Open Platform
  * adapter plugin supporting single-flight `tenant_access_token` management, dual Webhook
  * (HMAC/SHA-256 signature, `verification_token`, AES-256-CBC decryption, `url_verification`,
  * bounded LRU `event_id` deduplication) and long-connection WS modes, Interactive Card v2
@@ -130,10 +130,10 @@ export {
 } from './webhook-adapter.ts'
 export { LarkWsAdapter, type LarkWsAdapterOptions } from './ws-adapter.ts'
 
-/** Canonical workspace package identifier for `@elysia-ai/adapter-lark`. */
-export const LARK_ADAPTER_PACKAGE_NAME = '@elysia-ai/adapter-lark' as const
+/** Canonical workspace package identifier for `@elysia-ai/plugin-adapter-lark`. */
+export const LARK_ADAPTER_PACKAGE_NAME = '@elysia-ai/plugin-adapter-lark' as const
 
-/** Canonical platform key registered by `@elysia-ai/adapter-lark`. */
+/** Canonical platform key registered by `@elysia-ai/plugin-adapter-lark`. */
 export const LARK_PLATFORM_KEY = 'lark' as const
 
 /** Union of all concrete Lark inbound adapter implementations. */
@@ -164,7 +164,7 @@ export function createLarkAdapter(
 }
 
 /**
- * Declarative Elysia-AI L6 plugin mounting `@elysia-ai/adapter-lark` onto `ctx.protocol`.
+ * Declarative Elysia-AI L6 plugin mounting `@elysia-ai/plugin-adapter-lark` onto `ctx.protocol`.
  */
 export const larkAdapterPlugin: PluginDefinition<LarkConfig> = definePlugin({
   name: 'adapter-lark',

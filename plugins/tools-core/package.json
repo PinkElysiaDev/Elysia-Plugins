@@ -1,5 +1,5 @@
 {
-  "name": "@elysia-ai/tools-core",
+  "name": "@elysia-ai/plugin-tools-core",
   "version": "0.1.0",
   "description": "Elysia-AI official built-in safe core tools plugin",
   "type": "module",
@@ -25,10 +25,10 @@
   },
   "elysia": {
     "manifestVersion": 1,
-    "kind": "plugin",
+    "kind": "tool",
     "displayName": "核心基础安全工具集",
     "description": "提供时区时间查询、防 SSRF 网页摘要抓取与运行状态只读工具",
-    "category": "utility",
+    "category": "tools",
     "minEngineVersion": ">=0.1.0",
     "services": {
       "inject": [
@@ -37,7 +37,8 @@
       "optional": [
         "permissions"
       ]
-    }
+    },
+    "reusable": false
   },
   "dependencies": {
     "@elysia-ai/agent": "link:../../../Elysia-AI/packages/agent",

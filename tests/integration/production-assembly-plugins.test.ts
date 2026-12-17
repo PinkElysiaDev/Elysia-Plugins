@@ -1,5 +1,5 @@
 /**
- * General plugins production-assembly integration suite (`@elysia-ai/tools-core` +
+ * General plugins production-assembly integration suite (`@elysia-ai/plugin-tools-core` +
  * `@elysia-ai/plugin-memory` mounted on real `@elysia-ai/cli` `startWorkerBootstrap`).
  */
 
@@ -8,13 +8,6 @@ import { startWorkerBootstrap, type WorkerRuntimeHandle } from '@elysia-ai/cli'
 import { MemoryNamespaceType } from '@elysia-ai/database'
 import { type KernelHandle, LogLevel, RootChildGroup } from '@elysia-ai/kernel'
 import { asMemoryDb, createMemoryPlugin } from '@elysia-ai/plugin-memory'
-import { PolicyScopeType, PolicySubjectType } from '@elysia-ai/runtime'
-import {
-  createMockLlmProvider,
-  createTempWorkspace,
-  type MockLlmProvider,
-  type TempWorkspace,
-} from '@elysia-ai/test-utils'
 import {
   GET_TIME_CAPABILITY,
   GET_TIME_TOOL_NAME,
@@ -24,7 +17,14 @@ import {
   SPILL_READ_TOOL_NAME,
   toolsCorePlugin,
   WEB_FETCH_TOOL_NAME,
-} from '@elysia-ai/tools-core'
+} from '@elysia-ai/plugin-tools-core'
+import { PolicyScopeType, PolicySubjectType } from '@elysia-ai/runtime'
+import {
+  createMockLlmProvider,
+  createTempWorkspace,
+  type MockLlmProvider,
+  type TempWorkspace,
+} from '@elysia-ai/test-utils'
 import { afterEach, describe, expect, it } from 'vitest'
 
 const LOOPBACK_HOST = '127.0.0.1'

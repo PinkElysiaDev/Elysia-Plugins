@@ -354,7 +354,7 @@ afterEach(async () => {
   }
 })
 
-describe('@elysia-ai/tools-core optional permissions capability registration', () => {
+describe('@elysia-ai/plugin-tools-core optional permissions capability registration', () => {
   it('declares optional permissions in manifest without @elysia-ai/runtime dependency and runs all 6 tools headlessly', async () => {
     const manifest = JSON.parse(readFileSync(PACKAGE_JSON_PATH, 'utf8')) as {
       readonly elysia?: {

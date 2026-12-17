@@ -3,35 +3,6 @@ import { createServer, type IncomingMessage } from 'node:http'
 import type { AddressInfo, Socket } from 'node:net'
 import path from 'node:path'
 import {
-  DiscordComponentAckMode,
-  DiscordComponentType,
-  DiscordConfigSchema,
-  DiscordGatewayAdapter,
-  DiscordGatewayOpcode,
-  type DiscordGatewayPayload,
-  DiscordInteractionType,
-  DiscordChannelType as DiscordWireChannelType,
-} from '@elysia-ai/adapter-discord'
-import {
-  computeLarkSignature,
-  encryptLarkPayload,
-  LarkConfigSchema,
-  LarkMode,
-  LarkWebhookAdapter,
-} from '@elysia-ai/adapter-lark'
-import {
-  createSatoriAdapterRuntime,
-  SatoriAdapterConfigSchema,
-  SatoriAdapterMode,
-  SatoriRemoteBot,
-} from '@elysia-ai/adapter-satori'
-import {
-  TELEGRAM_PLATFORM,
-  TelegramConfigSchema,
-  TelegramMode,
-  TelegramWebhookAdapter,
-} from '@elysia-ai/adapter-telegram'
-import {
   AgentEventName,
   AgentService,
   ContentBlockType,
@@ -57,6 +28,35 @@ import {
   ShutdownReason,
   type UserId,
 } from '@elysia-ai/kernel'
+import {
+  DiscordComponentAckMode,
+  DiscordComponentType,
+  DiscordConfigSchema,
+  DiscordGatewayAdapter,
+  DiscordGatewayOpcode,
+  type DiscordGatewayPayload,
+  DiscordInteractionType,
+  DiscordChannelType as DiscordWireChannelType,
+} from '@elysia-ai/plugin-adapter-discord'
+import {
+  computeLarkSignature,
+  encryptLarkPayload,
+  LarkConfigSchema,
+  LarkMode,
+  LarkWebhookAdapter,
+} from '@elysia-ai/plugin-adapter-lark'
+import {
+  createSatoriAdapterRuntime,
+  SatoriAdapterConfigSchema,
+  SatoriAdapterMode,
+  SatoriRemoteBot,
+} from '@elysia-ai/plugin-adapter-satori'
+import {
+  TELEGRAM_PLATFORM,
+  TelegramConfigSchema,
+  TelegramMode,
+  TelegramWebhookAdapter,
+} from '@elysia-ai/plugin-adapter-telegram'
 import { createMemoryPlugin } from '@elysia-ai/plugin-memory'
 import {
   Bot,

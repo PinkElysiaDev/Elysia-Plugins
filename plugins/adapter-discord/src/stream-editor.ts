@@ -1,6 +1,6 @@
 /**
  * Per-message streaming `PATCH` edit throttler and content deduplicator for
- * `@elysia-ai/adapter-discord`, coalescing rapid intermediate edits within
+ * `@elysia-ai/plugin-adapter-discord`, coalescing rapid intermediate edits within
  * `minEditIntervalMs` into a single trailing-edge `PATCH` while ensuring
  * zero-leak timer teardown on `dispose()`.
  */

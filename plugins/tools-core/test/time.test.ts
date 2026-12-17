@@ -349,9 +349,9 @@ describe('core.runtime_status tool', () => {
   })
 })
 
-describe('@elysia-ai/tools-core Cordis plugin lifecycle & FiveGateToolPipeline integration', () => {
+describe('@elysia-ai/plugin-tools-core Cordis plugin lifecycle & FiveGateToolPipeline integration', () => {
   it('mounts via definePlugin({ inject: ["agent"] }), executes through FiveGateToolPipeline, and auto-unregisters via ctx.effect', async () => {
-    expect(TOOLS_CORE_PACKAGE_NAME).toBe('@elysia-ai/tools-core')
+    expect(TOOLS_CORE_PACKAGE_NAME).toBe('@elysia-ai/plugin-tools-core')
     expect(toolsCorePlugin.name).toBe(TOOLS_CORE_PLUGIN_NAME)
     expect(toolsCorePlugin.inject).toEqual(['agent'])
 

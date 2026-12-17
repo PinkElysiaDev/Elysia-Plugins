@@ -1,5 +1,5 @@
 /**
- * Public entrypoint for `@elysia-ai/llm-openai`: L6 OpenAI Responses & Chat Completions
+ * Public entrypoint for `@elysia-ai/plugin-llm-openai`: L6 OpenAI Responses & Chat Completions
  * streaming provider plugin supporting official OpenAI, Ollama, and compatible gateways.
  */
 
@@ -12,8 +12,8 @@ import {
 } from './config.ts'
 import { createOpenAIProvider, type OpenAIFetchFn } from './provider.ts'
 
-/** Canonical workspace package identifier for `@elysia-ai/llm-openai`. */
-export const LLM_OPENAI_PACKAGE_NAME = '@elysia-ai/llm-openai' as const
+/** Canonical workspace package identifier for `@elysia-ai/plugin-llm-openai`. */
+export const LLM_OPENAI_PACKAGE_NAME = '@elysia-ai/plugin-llm-openai' as const
 
 export {
   buildOpenAIEndpointUrl,
@@ -96,7 +96,7 @@ export function createLlmOpenAIPlugin(pluginOptions?: CreateLlmOpenAIPluginOptio
 }
 
 /**
- * Default `@elysia-ai/llm-openai` L6 plugin definition loaded declaratively by `ctx.loader`.
+ * Default `@elysia-ai/plugin-llm-openai` L6 plugin definition loaded declaratively by `ctx.loader`.
  */
 export const llmOpenAIPlugin = createLlmOpenAIPlugin()
 

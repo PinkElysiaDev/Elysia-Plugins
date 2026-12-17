@@ -1,5 +1,5 @@
 /**
- * Public entrypoint for `@elysia-ai/adapter-satori`: official L6 Satori v1 bidirectional
+ * Public entrypoint for `@elysia-ai/plugin-adapter-satori`: official L6 Satori v1 bidirectional
  * federation plugin supporting `client`, `server`, and `both` modes with Zod v4 config,
  * dynamic secret lookup, zero plaintext logging, and automatic `ctx.effect` teardown.
  */
@@ -33,8 +33,8 @@ export {
 } from './config.ts'
 export * from './satori/index.ts'
 
-/** Canonical workspace package identifier for `@elysia-ai/adapter-satori`. */
-export const SATORI_ADAPTER_PACKAGE_NAME = '@elysia-ai/adapter-satori' as const
+/** Canonical workspace package identifier for `@elysia-ai/plugin-adapter-satori`. */
+export const SATORI_ADAPTER_PACKAGE_NAME = '@elysia-ai/plugin-adapter-satori' as const
 
 /** Canonical Satori protocol version targeted by this adapter plugin. */
 export const SATORI_ADAPTER_PROTOCOL_VERSION = SATORI_PROTOCOL_VERSION
@@ -87,7 +87,7 @@ export interface SatoriAdapterRuntimeOptions {
 }
 
 /**
- * Active handles owned by a mounted `@elysia-ai/adapter-satori` runtime instance.
+ * Active handles owned by a mounted `@elysia-ai/plugin-adapter-satori` runtime instance.
  */
 export interface SatoriAdapterRuntime {
   /** Active operating mode (`'client' | 'server' | 'both'`). */
@@ -284,7 +284,7 @@ export async function createSatoriAdapterRuntime(
 }
 
 /**
- * Official Elysia-AI L6 plugin mounting `@elysia-ai/adapter-satori` onto `ctx.protocol`.
+ * Official Elysia-AI L6 plugin mounting `@elysia-ai/plugin-adapter-satori` onto `ctx.protocol`.
  */
 export const satoriAdapterPlugin: PluginDefinition<SatoriAdapterConfig> = definePlugin({
   name: 'adapter-satori',

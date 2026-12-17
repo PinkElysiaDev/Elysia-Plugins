@@ -1,14 +1,5 @@
 import path from 'node:path'
 import {
-  normalizeAndEmitOneBotEvent,
-  ONEBOT_PLATFORM,
-  type OneBotActionTransport,
-  OneBotBot,
-  OneBotConfigSchema,
-  OneBotGuildRateLimiter,
-  OneBotMode,
-} from '@elysia-ai/adapter-onebot'
-import {
   AgentEventType,
   AgentService,
   type AppendEventInput,
@@ -53,6 +44,20 @@ import {
   type ShutdownReport,
 } from '@elysia-ai/kernel'
 import {
+  normalizeAndEmitOneBotEvent,
+  ONEBOT_PLATFORM,
+  type OneBotActionTransport,
+  OneBotBot,
+  OneBotConfigSchema,
+  OneBotGuildRateLimiter,
+  OneBotMode,
+} from '@elysia-ai/plugin-adapter-onebot'
+import {
+  createToolsCorePlugin,
+  GET_TIME_CAPABILITY,
+  GET_TIME_TOOL_NAME,
+} from '@elysia-ai/plugin-tools-core'
+import {
   type ChannelTarget,
   type Element,
   h,
@@ -90,11 +95,6 @@ import {
   type TempWorkspace,
   waitForEvent,
 } from '@elysia-ai/test-utils'
-import {
-  createToolsCorePlugin,
-  GET_TIME_CAPABILITY,
-  GET_TIME_TOOL_NAME,
-} from '@elysia-ai/tools-core'
 import { afterEach, describe, expect, it } from 'vitest'
 import { z } from 'zod'
 

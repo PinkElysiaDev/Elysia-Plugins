@@ -120,7 +120,7 @@ async function createProtocolKernel(logLines: string[]): Promise<KernelHandle> {
   return kernel
 }
 
-describe('@elysia-ai/adapter-satori configuration schema', () => {
+describe('@elysia-ai/plugin-adapter-satori configuration schema', () => {
   it('supports client, server, and both modes with Zod v4 .prefault({}) and secret metadata', () => {
     const serverConfig = SatoriAdapterConfigSchema.parse({
       mode: SatoriAdapterMode.SERVER,
@@ -178,7 +178,7 @@ describe('@elysia-ai/adapter-satori configuration schema', () => {
   })
 })
 
-describe('@elysia-ai/adapter-satori plugin lifecycle and zero-leak logging', () => {
+describe('@elysia-ai/plugin-adapter-satori plugin lifecycle and zero-leak logging', () => {
   const kernelsToClean: KernelHandle[] = []
 
   afterEach(async () => {

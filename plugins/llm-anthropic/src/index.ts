@@ -1,5 +1,5 @@
 /**
- * Public entrypoint for `@elysia-ai/llm-anthropic`: official L6 Anthropic Messages
+ * Public entrypoint for `@elysia-ai/plugin-llm-anthropic`: official L6 Anthropic Messages
  * streaming LLM provider plugin compatible with native Claude and Anthropic-protocol gateways.
  */
 
@@ -8,8 +8,8 @@ import { definePlugin, type PluginDefinition } from '@elysia-ai/kernel'
 import { type AnthropicProviderConfig, AnthropicProviderConfigSchema } from './config.ts'
 import { AnthropicLlmProvider } from './provider.ts'
 
-/** Canonical package identifier for `@elysia-ai/llm-anthropic`. */
-export const LLM_ANTHROPIC_PACKAGE_NAME = '@elysia-ai/llm-anthropic' as const
+/** Canonical package identifier for `@elysia-ai/plugin-llm-anthropic`. */
+export const LLM_ANTHROPIC_PACKAGE_NAME = '@elysia-ai/plugin-llm-anthropic' as const
 
 const ANTHROPIC_PLUGIN_LOGGER_SCOPE = 'llm-anthropic'
 const REQUIRED_SERVICES = ['llm', 'config'] as const
