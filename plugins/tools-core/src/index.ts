@@ -67,10 +67,10 @@ import {
   type WebFetchFn,
 } from './web-fetch.ts'
 
-/** Canonical workspace package identifier for `@elysia-ai/tools-core`. */
-export const TOOLS_CORE_PACKAGE_NAME = '@elysia-ai/tools-core' as const
+/** Canonical workspace package identifier for `@elysia-ai/plugin-tools-core`. */
+export const TOOLS_CORE_PACKAGE_NAME = '@elysia-ai/plugin-tools-core' as const
 
-/** Canonical Cordis plugin name registered by `@elysia-ai/tools-core`. */
+/** Canonical Cordis plugin name registered by `@elysia-ai/plugin-tools-core`. */
 export const TOOLS_CORE_PLUGIN_NAME = 'tools-core' as const
 
 const MIN_CONFIG_STRING_LENGTH = 1
@@ -92,7 +92,7 @@ export type PermissionsCapabilityDefaultTier =
 
 /**
  * Lightweight structural capability registration descriptor aligned with
- * `ctx.permissions.registerCapability` without coupling `@elysia-ai/tools-core`
+ * `ctx.permissions.registerCapability` without coupling `@elysia-ai/plugin-tools-core`
  * to `@elysia-ai/runtime`.
  */
 export interface PermissionsCapabilitySpec {
@@ -157,7 +157,7 @@ const EXEC_CAPABILITY_SPEC: PermissionsCapabilitySpec = Object.freeze({
 })
 
 /**
- * Zod v4 configuration schema for the `@elysia-ai/tools-core` plugin.
+ * Zod v4 configuration schema for the `@elysia-ai/plugin-tools-core` plugin.
  */
 export const ToolsCoreConfigSchema = z
   .object({
@@ -168,104 +168,208 @@ export const ToolsCoreConfigSchema = z
       .min(MIN_CONFIG_STRING_LENGTH)
       .max(MAX_TIMEZONE_LENGTH)
       .refine(isValidTimeZone, 'Invalid IANA time zone identifier')
-      .optional(),
+      .optional()
+      .meta({
+        title: '默认时区 (IANA)',
+        description: 'core.get_time 未指定时区时的默认时区，如 Asia/Shanghai',
+        placeholder: 'Asia/Shanghai',
+        group: 'general',
+      }),
     /** Configuration governing the read-only `core.web_fetch` tool. */
     webFetch: z
       .object({
         /** Whether to register `core.web_fetch` on `ctx.agent` (defaults to `true`). */
-        enabled: z.boolean().default(true),
+        enabled: z.boolean().default(true).meta({
+          title: '启用网页抓取工具 (core.web_fetch)',
+          description: '允许 Agent 安全抓取公开网页并提取摘要（内置防 SSRF 校验）',
+        }),
         /** Hard ceiling on bytes streamed per HTTP response (defaults to 256 KiB). */
         maxBytes: z
           .number()
           .int()
           .min(MIN_RESPONSE_BYTES)
           .max(MAX_RESPONSE_BYTES_LIMIT)
-          .default(DEFAULT_WEB_FETCH_MAX_BYTES),
+          .default(DEFAULT_WEB_FETCH_MAX_BYTES)
+          .meta({
+            title: '响应体最大字节数',
+            description: '单次 HTTP 抓取最多读取的原始响应字节数',
+            unit: 'bytes',
+            visibleWhen: { field: 'webFetch.enabled', op: 'eq', value: true },
+          }),
         /** Maximum rendered summary characters returned to the model (defaults to 16,000). */
         maxChars: z
           .number()
           .int()
           .min(MIN_SUMMARY_CHARS)
           .max(MAX_SUMMARY_CHARS_LIMIT)
-          .default(DEFAULT_WEB_FETCH_MAX_CHARS),
+          .default(DEFAULT_WEB_FETCH_MAX_CHARS)
+          .meta({
+            title: '返回摘要最大字符数',
+            description: '返回给模型的正文截断长度上限',
+            visibleWhen: { field: 'webFetch.enabled', op: 'eq', value: true },
+          }),
         /** Default per-request timeout in milliseconds (defaults to 15,000ms). */
         timeoutMs: z
           .number()
           .int()
           .min(MIN_FETCH_TIMEOUT_MS)
           .max(MAX_FETCH_TIMEOUT_MS)
-          .default(DEFAULT_WEB_FETCH_TIMEOUT_MS),
+          .default(DEFAULT_WEB_FETCH_TIMEOUT_MS)
+          .meta({
+            title: '抓取超时时长',
+            unit: 'ms',
+            visibleWhen: { field: 'webFetch.enabled', op: 'eq', value: true },
+          }),
         /** Maximum redirect hops followed with per-hop SSRF re-validation (defaults to 5). */
         maxRedirects: z
           .number()
           .int()
           .min(MIN_REDIRECT_HOPS)
           .max(MAX_REDIRECT_HOPS_LIMIT)
-          .default(DEFAULT_WEB_FETCH_MAX_REDIRECTS),
+          .default(DEFAULT_WEB_FETCH_MAX_REDIRECTS)
+          .meta({
+            title: '最大重定向跳数',
+            description: '每一跳均重新执行 SSRF 校验',
+            advanced: true,
+            visibleWhen: { field: 'webFetch.enabled', op: 'eq', value: true },
+          }),
         /** Optional custom `User-Agent` header sent on outbound GET requests. */
         userAgent: z
           .string()
           .trim()
           .min(MIN_CONFIG_STRING_LENGTH)
           .max(MAX_USER_AGENT_LENGTH)
-          .optional(),
+          .optional()
+          .meta({
+            title: '自定义 User-Agent',
+            advanced: true,
+            visibleWhen: { field: 'webFetch.enabled', op: 'eq', value: true },
+          }),
       })
       .strict()
+      .meta({
+        title: '网页抓取 (webFetch)',
+        group: 'webFetch',
+      })
       .prefault({}),
     /** Configuration governing `core.memory_recall` and `core.memory_save` tools. */
     memory: z
       .object({
         /** Whether to register memory recall/save tools when `ctx.agent.memory` exists (defaults to `true`). */
-        enabled: z.boolean().default(true),
+        enabled: z.boolean().default(true).meta({
+          title: '启用长期记忆工具',
+          description: '在安装记忆插件时向 Agent 暴露 core.memory_recall 与 core.memory_save',
+        }),
       })
       .strict()
+      .meta({
+        title: '记忆读写工具',
+        group: 'general',
+      })
       .prefault({}),
     /** Configuration governing the read-only `core.spill_read` tool. */
     spillRead: z
       .object({
         /** Whether to register `core.spill_read` when `ctx.agent.spills` exists (defaults to `true`). */
-        enabled: z.boolean().default(true),
+        enabled: z.boolean().default(true).meta({
+          title: '启用超长输出分页读取 (core.spill_read)',
+          description: '允许 Agent 分页浏览溢写到磁盘的超长工具结果',
+        }),
         /** Default byte page size per `core.spill_read` call (defaults to `8192`). */
         defaultMaxBytes: z
           .number()
           .int()
           .min(1)
           .max(MAX_SPILL_READ_BYTES)
-          .default(DEFAULT_SPILL_READ_BYTES),
+          .default(DEFAULT_SPILL_READ_BYTES)
+          .meta({
+            title: '默认分页字节数',
+            unit: 'bytes',
+            advanced: true,
+            visibleWhen: { field: 'spillRead.enabled', op: 'eq', value: true },
+          }),
         /** Hard maximum byte page size per `core.spill_read` call (defaults to `65536`). */
         maxBytesLimit: z
           .number()
           .int()
           .min(1)
           .max(MAX_SPILL_READ_BYTES)
-          .default(MAX_SPILL_READ_BYTES),
+          .default(MAX_SPILL_READ_BYTES)
+          .meta({
+            title: '单页最大字节上限',
+            unit: 'bytes',
+            advanced: true,
+            visibleWhen: { field: 'spillRead.enabled', op: 'eq', value: true },
+          }),
       })
       .strict()
+      .meta({
+        title: '溢写分页读取 (spillRead)',
+        group: 'spillRead',
+      })
       .prefault({}),
     /** Configuration governing the opt-in sandboxed `core.exec` tool (disabled by default). */
     exec: z
       .object({
         /** Whether to register `core.exec` on `ctx.agent` (defaults to `false`). */
-        enabled: z.boolean().default(false),
+        enabled: z.boolean().default(false).meta({
+          title: '启用沙箱命令执行 (core.exec)',
+          description: '高风险能力，默认关闭；开启后仍需管理员审批且强制 shell=false',
+          badge: 'experimental',
+        }),
         /** Per-call execution timeout in milliseconds (defaults to 30,000ms). */
         timeoutMs: z
           .number()
           .int()
           .min(MIN_EXEC_TIMEOUT_MS)
           .max(MAX_EXEC_TIMEOUT_MS)
-          .default(DEFAULT_EXEC_TIMEOUT_MS),
+          .default(DEFAULT_EXEC_TIMEOUT_MS)
+          .meta({
+            title: '命令执行超时',
+            unit: 'ms',
+            visibleWhen: { field: 'exec.enabled', op: 'eq', value: true },
+          }),
         /** Per-stream stdout/stderr capture ceiling in UTF-8 bytes (defaults to 65,536). */
         maxOutputBytes: z
           .number()
           .int()
           .min(MIN_EXEC_MAX_OUTPUT_BYTES)
           .max(MAX_EXEC_MAX_OUTPUT_BYTES)
-          .default(DEFAULT_EXEC_MAX_OUTPUT_BYTES),
+          .default(DEFAULT_EXEC_MAX_OUTPUT_BYTES)
+          .meta({
+            title: '单流输出捕获上限',
+            unit: 'bytes',
+            visibleWhen: { field: 'exec.enabled', op: 'eq', value: true },
+          }),
       })
       .strict()
+      .meta({
+        title: '沙箱命令执行 (exec)',
+        group: 'exec',
+      })
       .prefault({}),
   })
   .strict()
+  .meta({
+    title: '核心基础安全工具集配置',
+    description: '控制时间、防 SSRF 网页抓取、记忆读写、溢写分页与可选命令沙箱等内置 Agent 工具',
+    uiGroups: [
+      { id: 'general', title: '通用与记忆工具', description: '默认时区与记忆读写工具开关' },
+      { id: 'webFetch', title: '防 SSRF 网页抓取', description: '出站抓取体积、字符数与超时控制' },
+      {
+        id: 'spillRead',
+        title: '超长输出分页',
+        description: '大文本工具溢写文件读取参数',
+        collapsed: true,
+      },
+      {
+        id: 'exec',
+        title: '命令沙箱执行（高危）',
+        description: '默认关闭，仅在受控场景显式开启',
+        collapsed: true,
+      },
+    ],
+  })
   .prefault({})
 
 /** Validated configuration type inferred from {@link ToolsCoreConfigSchema}. */
@@ -541,7 +645,7 @@ function registerCoreTools(
 }
 
 /**
- * Build the `@elysia-ai/tools-core` Cordis plugin definition declaring `inject: ['agent']`
+ * Build the `@elysia-ai/plugin-tools-core` Cordis plugin definition declaring `inject: ['agent']`
  * and registering `core.get_time`, `core.web_fetch`, `core.runtime_status`, plus
  * `core.memory_recall`, `core.memory_save`, and `core.spill_read` when backed by `ctx.agent`
  * (automatically scoped to the plugin's `ctx.effect` lifecycle).
@@ -551,7 +655,7 @@ function registerCoreTools(
  * and automatically unregisters all capabilities on plugin or service disposal.
  *
  * @param runtimeOptions - Optional injectable clock, DNS, fetch, metrics, memory, and spill hooks.
- * @returns Strongly typed {@link PluginDefinition} for `@elysia-ai/tools-core`.
+ * @returns Strongly typed {@link PluginDefinition} for `@elysia-ai/plugin-tools-core`.
  */
 export function createToolsCorePlugin(
   runtimeOptions?: ToolsCoreRuntimeOptions,
@@ -568,7 +672,7 @@ export function createToolsCorePlugin(
   })
 }
 
-/** Default production `@elysia-ai/tools-core` plugin instance. */
+/** Default production `@elysia-ai/plugin-tools-core` plugin instance. */
 export const toolsCorePlugin: PluginDefinition<ToolsCoreConfig> = createToolsCorePlugin()
 
 export default toolsCorePlugin

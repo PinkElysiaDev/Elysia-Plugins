@@ -80,17 +80,50 @@ const FUSION_SCOPE_METADATA_KEY = 'fusionScope'
  */
 export const MemoryPluginConfigSchema = z
   .object({
-    recall: MemoryServiceConfigSchema.prefault({}),
-    extraction: ExtractionConfigSchema.prefault({}),
-    dream: DreamConfigSchema.prefault({}),
+    recall: MemoryServiceConfigSchema.prefault({}).meta({
+      group: 'recall',
+    }),
+    extraction: ExtractionConfigSchema.prefault({}).meta({
+      group: 'extraction',
+    }),
+    dream: DreamConfigSchema.prefault({}).meta({
+      group: 'dream',
+    }),
     dreamSweepIntervalMs: z
       .number()
       .int()
       .min(MIN_MAINTENANCE_INTERVAL_MS)
-      .default(DEFAULT_DREAM_SWEEP_INTERVAL_MS),
-    shutdownDrainMs: z.number().int().min(0).default(DEFAULT_SHUTDOWN_DRAIN_MS),
+      .default(DEFAULT_DREAM_SWEEP_INTERVAL_MS)
+      .meta({
+        title: 'Dream 定时巡检周期',
+        description: '后台定期扫描并归并重复长期记忆的时间间隔（默认 6 小时）',
+        unit: 'ms',
+        group: 'dream',
+        advanced: true,
+      }),
+    shutdownDrainMs: z.number().int().min(0).default(DEFAULT_SHUTDOWN_DRAIN_MS).meta({
+      title: '停机排空超时',
+      description: '服务关闭时等待正在执行的记忆提取任务完成的最长毫秒数',
+      unit: 'ms',
+      group: 'dream',
+      advanced: true,
+    }),
   })
   .strict()
+  .meta({
+    title: '四维长期记忆系统配置',
+    description: '控制跨平台四维隔离记忆的召回预算、回合后提取与 Dream 定期归并策略',
+    uiGroups: [
+      { id: 'recall', title: '记忆召回', description: '单次对话召回条数与 Token 预算' },
+      { id: 'extraction', title: '回合后自动提取', description: '防抖窗口与置信度信任边界' },
+      {
+        id: 'dream',
+        title: 'Dream 归并剪枝',
+        description: '周期性去重合并、容量封顶与冷清理',
+        collapsed: true,
+      },
+    ],
+  })
   .prefault({})
 
 /** Resolved configuration inferred from {@link MemoryPluginConfigSchema}. */
@@ -99,12 +132,21 @@ export type MemoryPluginConfig = z.infer<typeof MemoryPluginConfigSchema>
 /** Raw configuration input accepted by {@link MemoryPluginConfigSchema}. */
 export type MemoryPluginConfigInput = z.input<typeof MemoryPluginConfigSchema>
 
-/** Minimal structural WebUI seam softly probed for Data Explorer table registration. */
+/** Minimal structural WebUI seam softly probed for Data Explorer table & sidebar nav registration. */
 export interface WebuiMemoryExplorerSeam {
   registerExplorerTable?(spec: {
     readonly table: string
     readonly defaultSortColumn: string
     readonly defaultSortDirection?: 'asc' | 'desc'
+  }): Disposable
+  registerNavPage?(spec: {
+    readonly id: string
+    readonly pluginId: string
+    readonly title: string
+    readonly icon?: string
+    readonly order?: number
+    readonly section?: 'workspace' | 'plugins' | 'system'
+    readonly builtinRoute?: string
   }): Disposable
 }
 
@@ -231,7 +273,8 @@ function isWebuiExplorerSeam(value: unknown): value is WebuiMemoryExplorerSeam {
   return (
     value !== null &&
     typeof value === 'object' &&
-    typeof (value as WebuiMemoryExplorerSeam).registerExplorerTable === 'function'
+    (typeof (value as WebuiMemoryExplorerSeam).registerExplorerTable === 'function' ||
+      typeof (value as WebuiMemoryExplorerSeam).registerNavPage === 'function')
   )
 }
 
@@ -493,20 +536,35 @@ export class MemoryPluginService extends Service {
   }
 
   private bindToWebui(webui: WebuiMemoryExplorerSeam): void {
-    if (typeof webui.registerExplorerTable !== 'function') return
     this.detachWebui()
-    const disposables: Disposable[] = [
-      webui.registerExplorerTable({
-        table: 'memory__entries',
-        defaultSortColumn: 'updated_at',
-        defaultSortDirection: 'desc',
-      }),
-      webui.registerExplorerTable({
-        table: 'memory__extraction_cursors',
-        defaultSortColumn: 'updated_at',
-        defaultSortDirection: 'desc',
-      }),
-    ]
+    const disposables: Disposable[] = []
+    if (typeof webui.registerExplorerTable === 'function') {
+      disposables.push(
+        webui.registerExplorerTable({
+          table: 'memory__entries',
+          defaultSortColumn: 'updated_at',
+          defaultSortDirection: 'desc',
+        }),
+        webui.registerExplorerTable({
+          table: 'memory__extraction_cursors',
+          defaultSortColumn: 'updated_at',
+          defaultSortDirection: 'desc',
+        }),
+      )
+    }
+    if (typeof webui.registerNavPage === 'function') {
+      disposables.push(
+        webui.registerNavPage({
+          id: 'memory',
+          pluginId: MEMORY_PACKAGE_NAME,
+          title: '记忆浏览器',
+          icon: 'brain',
+          order: 40,
+          section: 'workspace',
+          builtinRoute: 'memory',
+        }),
+      )
+    }
     this.detachFromWebui = () => {
       for (const dispose of disposables.splice(0).reverse()) {
         dispose()

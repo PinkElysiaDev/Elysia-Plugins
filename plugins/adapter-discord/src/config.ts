@@ -1,6 +1,6 @@
 /**
  * Synchronous Zod v4 configuration schema, dynamic `ctx.config.getSecret()` token
- * resolution, secret scrubbing, and capability builder for `@elysia-ai/adapter-discord`.
+ * resolution, secret scrubbing, and capability builder for `@elysia-ai/plugin-adapter-discord`.
  */
 
 import {
@@ -192,28 +192,87 @@ export const DiscordStreamingConfigSchema = z
   .strict()
 
 /**
- * Complete synchronous Zod v4 configuration schema for `@elysia-ai/adapter-discord`.
+ * Complete synchronous Zod v4 configuration schema for `@elysia-ai/plugin-adapter-discord`.
  *
  * Uses `.prefault({})` on all nested config sections per Zod v4 conventions and annotates
  * `token` with `.meta({ secret: true })` for redaction and strict-secret enforcement.
  */
 export const DiscordConfigSchema = z
   .object({
-    token: z.string().min(1).meta({ secret: true }),
-    applicationId: z.string().min(1).optional(),
-    apiBaseUrl: z.url().default(DISCORD_DEFAULT_API_BASE_URL),
+    token: z.string().min(1).meta({
+      title: 'Discord Bot Token',
+      description: '在 Discord Developer Portal 创建的机器人令牌',
+      secret: true,
+      secretKeyHint: 'discord_bot_token',
+      group: 'connection',
+    }),
+    applicationId: z.string().min(1).optional().meta({
+      title: 'Application ID',
+      description: '注册斜杠命令时所需的应用 ID（留空时自动从 Ready 事件解析）',
+      group: 'connection',
+    }),
+    apiBaseUrl: z.url().default(DISCORD_DEFAULT_API_BASE_URL).meta({
+      title: 'REST API 基础地址',
+      group: 'connection',
+      advanced: true,
+    }),
     requestTimeoutMs: z
       .number()
       .int()
       .min(MIN_REQUEST_TIMEOUT_MS)
-      .default(DISCORD_DEFAULT_REQUEST_TIMEOUT_MS),
-    slashCommands: z.array(DiscordSlashCommandSchema).default([]),
-    slashCommandGuildIds: z.array(z.string().min(1)).default([]),
-    gateway: DiscordGatewayConfigSchema.prefault({}),
-    rateLimit: DiscordRateLimitConfigSchema.prefault({}),
-    streaming: DiscordStreamingConfigSchema.prefault({}),
+      .default(DISCORD_DEFAULT_REQUEST_TIMEOUT_MS)
+      .meta({
+        title: 'REST 请求超时',
+        unit: 'ms',
+        group: 'advanced',
+        advanced: true,
+      }),
+    slashCommands: z.array(DiscordSlashCommandSchema).default([]).meta({
+      title: '声明式斜杠命令列表',
+      description: '启动时自动同步到 Discord 的 Application Commands',
+      group: 'commands',
+    }),
+    slashCommandGuildIds: z.array(z.string().min(1)).default([]).meta({
+      title: '斜杠命令限定服务器 ID',
+      description: '留空注册为全局命令；填写测试服 Guild ID 可立即生效',
+      group: 'commands',
+    }),
+    gateway: DiscordGatewayConfigSchema.prefault({}).meta({
+      title: 'Gateway WebSocket 与 Intents',
+      group: 'advanced',
+      advanced: true,
+    }),
+    rateLimit: DiscordRateLimitConfigSchema.prefault({}).meta({
+      title: 'REST 限流与 429 重试',
+      group: 'advanced',
+      advanced: true,
+    }),
+    streaming: DiscordStreamingConfigSchema.prefault({}).meta({
+      title: '流式消息原位编辑节流',
+      group: 'advanced',
+      advanced: true,
+    }),
   })
   .strict()
+  .meta({
+    title: 'Discord 协议适配器配置',
+    description: '接入 Discord Gateway v10 与 REST，支持子区 Thread、ActionRow 交互按钮与流式编辑',
+    uiGroups: [
+      { id: 'connection', title: '令牌与基础连接', description: 'Bot Token 与 Application ID' },
+      {
+        id: 'commands',
+        title: '斜杠命令同步',
+        description: '配置自动注册的斜杠命令与生效服务器',
+        collapsed: true,
+      },
+      {
+        id: 'advanced',
+        title: 'Gateway 与限流参数',
+        description: 'Intents 权限位、分片与编辑节流',
+        collapsed: true,
+      },
+    ],
+  })
   .superRefine((value, issueCtx) => {
     if (value.token.trim().length === 0) {
       issueCtx.addIssue({
@@ -243,7 +302,7 @@ export type DiscordRateLimitConfig = z.infer<typeof DiscordRateLimitConfigSchema
 /** Resolved Discord streaming configuration type. */
 export type DiscordStreamingConfig = z.infer<typeof DiscordStreamingConfigSchema>
 
-/** Resolved validated configuration type for `@elysia-ai/adapter-discord`. */
+/** Resolved validated configuration type for `@elysia-ai/plugin-adapter-discord`. */
 export type DiscordConfig = z.infer<typeof DiscordConfigSchema>
 
 /** Raw input configuration accepted by {@link DiscordConfigSchema}. */

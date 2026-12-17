@@ -214,7 +214,13 @@ describe('OneBotConfigSchema Zod v4 defaults and secret metadata', () => {
       }).success,
     ).toBe(true)
 
-    expect(OneBotConfigSchema.shape.accessToken.meta()).toEqual({ secret: true })
-    expect(OneBotConfigSchema.shape.webhookSecret.meta()).toEqual({ secret: true })
+    expect(OneBotConfigSchema.shape.accessToken.meta()).toMatchObject({
+      secret: true,
+      secretKeyHint: 'onebot_access_token',
+    })
+    expect(OneBotConfigSchema.shape.webhookSecret.meta()).toMatchObject({
+      secret: true,
+      secretKeyHint: 'onebot_webhook_secret',
+    })
   })
 })

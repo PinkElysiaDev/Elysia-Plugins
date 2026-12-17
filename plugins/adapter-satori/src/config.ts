@@ -1,6 +1,6 @@
 /**
  * Synchronous Zod v4 tri-mode configuration schema (`client` / `server` / `both`)
- * for `@elysia-ai/adapter-satori`.
+ * for `@elysia-ai/plugin-adapter-satori`.
  */
 
 import { z } from 'zod'
@@ -34,7 +34,7 @@ const MIN_TOKEN_LENGTH = 16
 const ALLOWED_ENDPOINT_PROTOCOLS: ReadonlySet<string> = new Set(['http:', 'https:', 'ws:', 'wss:'])
 
 /**
- * Supported operating modes for `@elysia-ai/adapter-satori` (`as const` union).
+ * Supported operating modes for `@elysia-ai/plugin-adapter-satori` (`as const` union).
  */
 export const SatoriAdapterMode = {
   CLIENT: 'client',
@@ -46,7 +46,7 @@ export const SatoriAdapterMode = {
 export type SatoriAdapterMode = (typeof SatoriAdapterMode)[keyof typeof SatoriAdapterMode]
 
 /**
- * Nested server configuration schema for `@elysia-ai/adapter-satori`.
+ * Nested server configuration schema for `@elysia-ai/plugin-adapter-satori`.
  *
  * Supports dynamic port `0` and marks `token` with `.meta({ secret: true })`.
  */
@@ -56,7 +56,11 @@ export const SatoriAdapterServerConfigSchema = z
     port: z.number().int().min(MIN_PORT).max(MAX_PORT).default(DEFAULT_SATORI_PORT),
     basePath: z.string().default(DEFAULT_SATORI_BASE_PATH),
     mountOnWebui: z.boolean().default(false),
-    token: z.string().trim().min(MIN_TOKEN_LENGTH).optional().meta({ secret: true }),
+    token: z.string().trim().min(MIN_TOKEN_LENGTH).optional().meta({
+      title: '服务端鉴权令牌',
+      secret: true,
+      secretKeyHint: 'satori_server_token',
+    }),
     replayWindowMs: z
       .number()
       .int()
@@ -82,14 +86,21 @@ export const SatoriAdapterServerConfigSchema = z
   .strict()
 
 /**
- * Nested client configuration schema for `@elysia-ai/adapter-satori`.
+ * Nested client configuration schema for `@elysia-ai/plugin-adapter-satori`.
  *
  * Marks `token` with `.meta({ secret: true })`.
  */
 export const SatoriAdapterClientConfigSchema = z
   .object({
-    endpoint: z.url().optional(),
-    token: z.string().trim().min(MIN_TOKEN_LENGTH).optional().meta({ secret: true }),
+    endpoint: z.url().optional().meta({
+      title: 'Satori 服务端端点 URL',
+      placeholder: 'http://127.0.0.1:5500/v1',
+    }),
+    token: z.string().trim().min(MIN_TOKEN_LENGTH).optional().meta({
+      title: '客户端鉴权令牌',
+      secret: true,
+      secretKeyHint: 'satori_client_token',
+    }),
     platformPrefix: z.string().min(1).max(MAX_PLATFORM_PREFIX_LENGTH).optional(),
     heartbeatIntervalMs: z
       .number()
@@ -118,7 +129,7 @@ function hasAllowedEndpointScheme(rawUrl: string): boolean {
 }
 
 /**
- * Complete synchronous Zod v4 configuration schema for `@elysia-ai/adapter-satori`.
+ * Complete synchronous Zod v4 configuration schema for `@elysia-ai/plugin-adapter-satori`.
  *
  * Uses `.prefault({})` on both nested `server` and `client` sub-objects per Zod v4
  * conventions and validates required credentials/endpoints for the selected `mode`.
@@ -127,11 +138,44 @@ export const SatoriAdapterConfigSchema = z
   .object({
     mode: z
       .enum([SatoriAdapterMode.CLIENT, SatoriAdapterMode.SERVER, SatoriAdapterMode.BOTH])
-      .default(SatoriAdapterMode.CLIENT),
-    server: SatoriAdapterServerConfigSchema.prefault({}),
-    client: SatoriAdapterClientConfigSchema.prefault({}),
+      .default(SatoriAdapterMode.CLIENT)
+      .meta({
+        title: 'Satori 运行角色',
+        description: 'client 接入外部 Satori 服务端；server 对外暴露 Satori 服务；both 同时启用',
+        widget: 'segmented',
+        group: 'general',
+      }),
+    server: SatoriAdapterServerConfigSchema.prefault({}).meta({
+      title: 'Satori 服务端配置',
+      description: '对外暴露 Satori v1 HTTP/WS 协议的监听地址与鉴权令牌',
+      group: 'server',
+      visibleWhen: {
+        field: 'mode',
+        op: 'in',
+        value: [SatoriAdapterMode.SERVER, SatoriAdapterMode.BOTH],
+      },
+    }),
+    client: SatoriAdapterClientConfigSchema.prefault({}).meta({
+      title: 'Satori 客户端配置',
+      description: '连接到外部 Satori v1 服务端（如 Koishi / Chronocat）的端点与令牌',
+      group: 'client',
+      visibleWhen: {
+        field: 'mode',
+        op: 'in',
+        value: [SatoriAdapterMode.CLIENT, SatoriAdapterMode.BOTH],
+      },
+    }),
   })
   .strict()
+  .meta({
+    title: 'Satori v1 双向联邦适配器配置',
+    description: '支持作为客户端接入外部 Satori 生态，或作为服务端向外联邦暴露本地平台能力',
+    uiGroups: [
+      { id: 'general', title: '运行模式', description: '选择 Client、Server 或双向模式' },
+      { id: 'client', title: '客户端连接', description: '远端 Satori 端点地址、令牌与心跳参数' },
+      { id: 'server', title: '服务端暴露', description: '监听端口、WebUI 挂载与事件重放缓冲' },
+    ],
+  })
   .superRefine((value, issueCtx) => {
     const needsServer =
       value.mode === SatoriAdapterMode.SERVER || value.mode === SatoriAdapterMode.BOTH
@@ -162,13 +206,13 @@ export const SatoriAdapterConfigSchema = z
     }
   })
 
-/** Resolved server sub-config type for `@elysia-ai/adapter-satori`. */
+/** Resolved server sub-config type for `@elysia-ai/plugin-adapter-satori`. */
 export type SatoriAdapterServerConfig = z.infer<typeof SatoriAdapterServerConfigSchema>
 
-/** Resolved client sub-config type for `@elysia-ai/adapter-satori`. */
+/** Resolved client sub-config type for `@elysia-ai/plugin-adapter-satori`. */
 export type SatoriAdapterClientConfig = z.infer<typeof SatoriAdapterClientConfigSchema>
 
-/** Resolved tri-mode configuration type for `@elysia-ai/adapter-satori`. */
+/** Resolved tri-mode configuration type for `@elysia-ai/plugin-adapter-satori`. */
 export type SatoriAdapterConfig = z.infer<typeof SatoriAdapterConfigSchema>
 
 /** Raw input configuration type accepted by {@link SatoriAdapterConfigSchema}. */

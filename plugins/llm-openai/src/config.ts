@@ -36,7 +36,7 @@ const MODEL_ID_SEPARATOR = '/'
 const REDACTED_USERINFO = '***'
 
 /**
- * Supported OpenAI wire protocols exposed by `@elysia-ai/llm-openai`.
+ * Supported OpenAI wire protocols exposed by `@elysia-ai/plugin-llm-openai`.
  */
 export const OpenAIWireApi = {
   /** Modern OpenAI Responses API (`POST /responses`). */
@@ -92,40 +92,124 @@ export const OpenAIModelEntrySchema = z
 export type OpenAIModelEntry = z.infer<typeof OpenAIModelEntrySchema>
 
 /**
- * Synchronous Zod v4 configuration schema for `@elysia-ai/llm-openai`.
+ * Synchronous Zod v4 configuration schema for `@elysia-ai/plugin-llm-openai`.
  *
  * Supports official OpenAI endpoints, OpenAI-compatible inference gateways, and local Ollama
  * servers (where `apiKey` may be omitted).
  */
 export const OpenAIProviderConfigSchema = z
   .object({
-    providerId: z.string().regex(PROVIDER_ID_PATTERN).default(DEFAULT_OPENAI_PROVIDER_ID),
-    displayName: z.string().trim().min(MIN_NON_EMPTY_LENGTH).default(DEFAULT_OPENAI_DISPLAY_NAME),
+    providerId: z.string().regex(PROVIDER_ID_PATTERN).default(DEFAULT_OPENAI_PROVIDER_ID).meta({
+      title: '提供方 ID',
+      description: '模型路由前缀（如 openai、deepseek、ollama），与模型名组成 providerId/model',
+      placeholder: 'openai',
+      group: 'connection',
+    }),
+    displayName: z
+      .string()
+      .trim()
+      .min(MIN_NON_EMPTY_LENGTH)
+      .default(DEFAULT_OPENAI_DISPLAY_NAME)
+      .meta({
+        title: '显示名称',
+        description: '在 WebUI 模型选择器中展示的友好名称',
+        placeholder: 'OpenAI',
+        group: 'connection',
+      }),
     baseUrl: z
       .string()
       .url()
       .refine(isAllowedHttpUrl, { message: 'baseUrl must use http:// or https:// protocol' })
-      .default(DEFAULT_OPENAI_BASE_URL),
-    apiKey: z.string().trim().min(MIN_NON_EMPTY_LENGTH).optional().meta({ secret: true }),
+      .default(DEFAULT_OPENAI_BASE_URL)
+      .meta({
+        title: 'API 基础地址 (Base URL)',
+        description: '官方 OpenAI 或兼容推理网关的 /v1 根路径',
+        placeholder: 'https://api.openai.com/v1',
+        group: 'connection',
+      }),
+    apiKey: z.string().trim().min(MIN_NON_EMPTY_LENGTH).optional().meta({
+      title: 'API 密钥',
+      description: '推荐使用密钥库引用；本地 Ollama 等免鉴权服务可留空',
+      secret: true,
+      secretKeyHint: 'llm_openai_api_key',
+      group: 'connection',
+    }),
     wireApi: z
       .enum([OpenAIWireApi.RESPONSES, OpenAIWireApi.CHAT_COMPLETIONS])
-      .default(OpenAIWireApi.RESPONSES),
+      .default(OpenAIWireApi.RESPONSES)
+      .meta({
+        title: '协议接口类型',
+        description: 'OpenAI 官方推荐 responses；多数第三方兼容网关请选 chat_completions',
+        widget: 'segmented',
+        group: 'connection',
+      }),
     models: z
       .array(z.union([z.string().trim().min(MIN_NON_EMPTY_LENGTH), OpenAIModelEntrySchema]))
       .min(MIN_NON_EMPTY_LENGTH)
-      .default(() => [...DEFAULT_OPENAI_MODELS]),
-    organization: z.string().trim().min(MIN_NON_EMPTY_LENGTH).optional(),
-    project: z.string().trim().min(MIN_NON_EMPTY_LENGTH).optional(),
-    defaultHeaders: z.record(z.string(), z.string()).default(() => ({})),
-    includeStreamUsageOption: z.boolean().default(true),
+      .default(() => [...DEFAULT_OPENAI_MODELS])
+      .meta({
+        title: '启用模型列表',
+        description:
+          '暴露给 Agent 与聊天界面的模型 ID 列表（可点击上方「拉取远端可用模型」快速勾选）',
+        group: 'models',
+      }),
+    organization: z.string().trim().min(MIN_NON_EMPTY_LENGTH).optional().meta({
+      title: 'OpenAI Organization ID',
+      description: '可选的组织 ID 请求头',
+      group: 'advanced',
+      advanced: true,
+    }),
+    project: z.string().trim().min(MIN_NON_EMPTY_LENGTH).optional().meta({
+      title: 'OpenAI Project ID',
+      description: '可选的项目 ID 请求头',
+      group: 'advanced',
+      advanced: true,
+    }),
+    defaultHeaders: z
+      .record(z.string(), z.string())
+      .default(() => ({}))
+      .meta({
+        title: '自定义默认请求头',
+        description: '每次调用附加的额外 HTTP Header（如 OpenRouter 的 HTTP-Referer）',
+        group: 'advanced',
+        advanced: true,
+      }),
+    includeStreamUsageOption: z.boolean().default(true).meta({
+      title: '流式响应上报 Token 用量',
+      description: '在 Chat Completions 流式请求中附带 stream_options.include_usage',
+      group: 'advanced',
+      advanced: true,
+    }),
     requestTimeoutMs: z
       .number()
       .int()
       .min(MIN_REQUEST_TIMEOUT_MS)
       .max(MAX_REQUEST_TIMEOUT_MS)
-      .default(DEFAULT_OPENAI_REQUEST_TIMEOUT_MS),
+      .default(DEFAULT_OPENAI_REQUEST_TIMEOUT_MS)
+      .meta({
+        title: '单次请求超时',
+        description: '等待远端模型网关响应的最大毫秒数',
+        unit: 'ms',
+        group: 'advanced',
+        advanced: true,
+      }),
   })
   .strict()
+  .meta({
+    title: 'OpenAI / 兼容模型提供方配置',
+    description:
+      '支持 OpenAI Responses、Chat Completions 以及 DeepSeek、OpenRouter、Ollama 等兼容网关',
+    uiGroups: [
+      { id: 'connection', title: '连接与鉴权', description: '配置端点地址、协议类型与密钥' },
+      { id: 'models', title: '模型目录', description: '声明要暴露给 Agent 的模型列表' },
+      {
+        id: 'advanced',
+        title: '高级网络参数',
+        description: '组织头、自定义请求头与超时阈值',
+        collapsed: true,
+      },
+    ],
+  })
   .superRefine((value, issueCtx) => {
     for (let idx = 0; idx < value.models.length; idx += 1) {
       const entry = value.models[idx]

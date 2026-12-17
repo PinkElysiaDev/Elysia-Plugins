@@ -1,6 +1,6 @@
 /**
  * Synchronous Zod v4 configuration schema, capability baseline, and mode constants
- * for `@elysia-ai/adapter-onebot`.
+ * for `@elysia-ai/plugin-adapter-onebot`.
  */
 
 import type { BotCapabilities } from '@elysia-ai/protocol'
@@ -274,26 +274,117 @@ function validateOneBotInboundSecurity(
 }
 
 /**
- * Complete synchronous Zod v4 configuration schema for `@elysia-ai/adapter-onebot`.
+ * Complete synchronous Zod v4 configuration schema for `@elysia-ai/plugin-adapter-onebot`.
  *
  * Uses `.prefault({})` on all nested objects per Zod v4 conventions and marks
  * `accessToken` and `webhookSecret` with `.meta({ secret: true })`.
  */
 export const OneBotConfigSchema = z
   .object({
-    mode: z.enum([OneBotMode.WS, OneBotMode.WS_REVERSE, OneBotMode.HTTP]).default(OneBotMode.WS),
-    endpoint: z.url().optional(),
-    listen: OneBotListenConfigSchema.optional(),
-    accessToken: z.string().min(1).optional().meta({ secret: true }),
-    webhookSecret: z.string().min(1).optional().meta({ secret: true }),
-    allowInsecureLocalOnly: z.boolean().default(false),
-    selfId: z.string().min(1).optional(),
-    actionTimeoutMs: z.number().int().min(MIN_ACTION_TIMEOUT_MS).default(DEFAULT_ACTION_TIMEOUT_MS),
-    rateLimit: OneBotRateLimitConfigSchema.prefault({}),
-    cardSecurity: OneBotCardSecurityConfigSchema.prefault({}),
-    mediaCache: OneBotMediaCacheConfigSchema.prefault({}),
+    mode: z
+      .enum([OneBotMode.WS, OneBotMode.WS_REVERSE, OneBotMode.HTTP])
+      .default(OneBotMode.WS)
+      .meta({
+        title: '接入模式',
+        description: '正向 WebSocket (ws)、反向 WebSocket (ws-reverse) 或 HTTP 双向模式',
+        widget: 'segmented',
+        group: 'connection',
+      }),
+    endpoint: z
+      .url()
+      .optional()
+      .meta({
+        title: '服务端端点 URL',
+        description: '正向 ws:// 或 HTTP 上游 OneBot 实现地址',
+        placeholder: 'ws://127.0.0.1:3001',
+        group: 'connection',
+        visibleWhen: { field: 'mode', op: 'in', value: [OneBotMode.WS, OneBotMode.HTTP] },
+      }),
+    listen: OneBotListenConfigSchema.optional().meta({
+      title: '本地监听配置',
+      description: '反向 WS 或 HTTP 回调监听地址与端口',
+      group: 'connection',
+      visibleWhen: { field: 'mode', op: 'in', value: [OneBotMode.WS_REVERSE, OneBotMode.HTTP] },
+    }),
+    accessToken: z.string().min(1).optional().meta({
+      title: 'Access Token',
+      description: 'OneBot 鉴权令牌（强烈建议通过密钥库引用）',
+      secret: true,
+      secretKeyHint: 'onebot_access_token',
+      group: 'connection',
+    }),
+    webhookSecret: z
+      .string()
+      .min(1)
+      .optional()
+      .meta({
+        title: 'HTTP Webhook 验签密钥',
+        description: 'HTTP 模式下校验 X-Signature HMAC 的密钥',
+        secret: true,
+        secretKeyHint: 'onebot_webhook_secret',
+        group: 'connection',
+        visibleWhen: { field: 'mode', op: 'eq', value: OneBotMode.HTTP },
+      }),
+    allowInsecureLocalOnly: z.boolean().default(false).meta({
+      title: '允许本机回环免鉴权（仅开发）',
+      description: '仅在 listen.host 为 127.0.0.1 / localhost 时允许免令牌调试',
+      group: 'security',
+      advanced: true,
+    }),
+    selfId: z.string().min(1).optional().meta({
+      title: '机器人 QQ 号 (selfId)',
+      description: '可选显式指定，留空则连接后自动探测',
+      group: 'connection',
+    }),
+    actionTimeoutMs: z
+      .number()
+      .int()
+      .min(MIN_ACTION_TIMEOUT_MS)
+      .default(DEFAULT_ACTION_TIMEOUT_MS)
+      .meta({
+        title: 'API 调用超时',
+        description: '等待 OneBot 动作回执的最大毫秒数',
+        unit: 'ms',
+        group: 'advanced',
+        advanced: true,
+      }),
+    rateLimit: OneBotRateLimitConfigSchema.prefault({}).meta({
+      title: '群聊限流与风控退避',
+      group: 'advanced',
+      advanced: true,
+    }),
+    cardSecurity: OneBotCardSecurityConfigSchema.prefault({}).meta({
+      title: 'JSON/XML 卡片防钓鱼净化',
+      group: 'security',
+      advanced: true,
+    }),
+    mediaCache: OneBotMediaCacheConfigSchema.prefault({}).meta({
+      title: '短期 CDN 媒体缓存策略',
+      group: 'advanced',
+      advanced: true,
+    }),
   })
   .strict()
+  .meta({
+    title: 'OneBot v11 协议适配器配置',
+    description:
+      '支持正向 WS、反向 WS 与 HTTP 三模接入 QQ/OneBot 11 实现，内置限流与防钓鱼卡片净化',
+    uiGroups: [
+      { id: 'connection', title: '连接与鉴权', description: '接入模式、端点地址与访问令牌' },
+      {
+        id: 'security',
+        title: '安全与防钓鱼',
+        description: '入站安全与卡片消息净化策略',
+        collapsed: true,
+      },
+      {
+        id: 'advanced',
+        title: '限流与媒体缓存',
+        description: '令牌桶限流、超时与媒体缓存',
+        collapsed: true,
+      },
+    ],
+  })
   .superRefine((value, issueCtx) => {
     validateOneBotInboundSecurity(value, issueCtx)
     if (value.mode === OneBotMode.WS) {
@@ -333,7 +424,7 @@ export type OneBotCardSecurityConfig = z.infer<typeof OneBotCardSecurityConfigSc
 /** Resolved OneBot media cache configuration type. */
 export type OneBotMediaCacheConfig = z.infer<typeof OneBotMediaCacheConfigSchema>
 
-/** Resolved validated configuration type for `@elysia-ai/adapter-onebot`. */
+/** Resolved validated configuration type for `@elysia-ai/plugin-adapter-onebot`. */
 export type OneBotConfig = z.infer<typeof OneBotConfigSchema>
 
 /** Raw input configuration type accepted by {@link OneBotConfigSchema}. */

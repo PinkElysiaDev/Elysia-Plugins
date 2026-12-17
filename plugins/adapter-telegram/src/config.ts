@@ -1,7 +1,7 @@
 /**
  * Synchronous Zod v4 configuration schema, static capability baseline, dynamic
  * `ctx.config.getSecret()` resolution, and zero-leak Bot Token redaction helpers
- * for `@elysia-ai/adapter-telegram`.
+ * for `@elysia-ai/plugin-adapter-telegram`.
  */
 
 import {
@@ -166,7 +166,11 @@ export const TelegramWebhookConfigSchema = z
     host: z.string().min(1).default(DEFAULT_WEBHOOK_HOST),
     port: z.number().int().min(MIN_PORT).max(MAX_PORT).default(DEFAULT_WEBHOOK_PORT),
     path: z.string().min(1).default(DEFAULT_WEBHOOK_PATH),
-    secretToken: z.string().min(1).optional().meta({ secret: true }),
+    secretToken: z.string().min(1).optional().meta({
+      title: 'Webhook 密钥令牌 (secret_token)',
+      secret: true,
+      secretKeyHint: 'telegram_webhook_secret',
+    }),
     publicUrl: z.url().optional(),
     shouldRegisterWebhook: z.boolean().default(false),
     maxBodyBytes: z.number().int().min(MIN_WEBHOOK_BODY_BYTES).default(DEFAULT_WEBHOOK_MAX_BYTES),
@@ -175,38 +179,122 @@ export const TelegramWebhookConfigSchema = z
   .strict()
 
 /**
- * Complete synchronous Zod v4 configuration schema for `@elysia-ai/adapter-telegram`.
+ * Complete synchronous Zod v4 configuration schema for `@elysia-ai/plugin-adapter-telegram`.
  *
  * Uses `.prefault({})` on nested config objects per Zod v4 rules and marks secret
  * fields with `.meta({ secret: true })`.
  */
 export const TelegramConfigSchema = z
   .object({
-    mode: z.enum([TelegramMode.POLLING, TelegramMode.WEBHOOK]).default(TelegramMode.POLLING),
-    botToken: z.string().min(1).meta({ secret: true }),
-    apiBaseUrl: z.url().default(DEFAULT_TELEGRAM_API_BASE_URL),
-    selfId: z.string().min(1).optional(),
+    mode: z.enum([TelegramMode.POLLING, TelegramMode.WEBHOOK]).default(TelegramMode.POLLING).meta({
+      title: '接收模式',
+      description: 'polling 长轮询无需公网域名；webhook 适合公网反代或挂载至 WebUI',
+      widget: 'segmented',
+      group: 'connection',
+    }),
+    botToken: z.string().min(1).meta({
+      title: 'Bot Token',
+      description: '向 @BotFather 申请的机器人令牌',
+      secret: true,
+      secretKeyHint: 'telegram_bot_token',
+      group: 'connection',
+    }),
+    apiBaseUrl: z.url().default(DEFAULT_TELEGRAM_API_BASE_URL).meta({
+      title: 'Bot API 地址',
+      description: '默认使用官方 API，也可填写自建 Bot API Server 地址',
+      placeholder: 'https://api.telegram.org',
+      group: 'connection',
+      advanced: true,
+    }),
+    selfId: z.string().min(1).optional().meta({
+      title: '机器人 ID (可选)',
+      description: '留空时启动自动调用 getMe 获取',
+      group: 'connection',
+      advanced: true,
+    }),
     requestTimeoutMs: z
       .number()
       .int()
       .min(MIN_REQUEST_TIMEOUT_MS)
-      .default(DEFAULT_REQUEST_TIMEOUT_MS),
-    streamingEditMinIntervalMs: z.number().int().min(0).default(TELEGRAM_MIN_EDIT_INTERVAL_MS),
+      .default(DEFAULT_REQUEST_TIMEOUT_MS)
+      .meta({
+        title: 'API 请求超时',
+        unit: 'ms',
+        group: 'advanced',
+        advanced: true,
+      }),
+    streamingEditMinIntervalMs: z
+      .number()
+      .int()
+      .min(0)
+      .default(TELEGRAM_MIN_EDIT_INTERVAL_MS)
+      .meta({
+        title: '流式消息原位编辑最小间隔',
+        description: '控制流式回复编辑频率以避免触发 Telegram 429 限流',
+        unit: 'ms',
+        group: 'advanced',
+        advanced: true,
+      }),
     callbackAnswerFallbackDelayMs: z
       .number()
       .int()
       .min(0)
-      .default(DEFAULT_CALLBACK_ANSWER_FALLBACK_DELAY_MS),
-    maxRetries: z.number().int().min(0).max(MAX_CONFIGURED_RETRIES).default(DEFAULT_MAX_RETRIES),
+      .default(DEFAULT_CALLBACK_ANSWER_FALLBACK_DELAY_MS)
+      .meta({
+        title: '内联按钮回调兜底应答延迟',
+        unit: 'ms',
+        group: 'advanced',
+        advanced: true,
+      }),
+    maxRetries: z
+      .number()
+      .int()
+      .min(0)
+      .max(MAX_CONFIGURED_RETRIES)
+      .default(DEFAULT_MAX_RETRIES)
+      .meta({
+        title: '最大重试次数',
+        group: 'advanced',
+        advanced: true,
+      }),
     maxRetryAfterMs: z
       .number()
       .int()
       .min(MIN_RETRY_AFTER_CAP_MS)
-      .default(DEFAULT_MAX_RETRY_AFTER_MS),
-    polling: TelegramPollingConfigSchema.prefault({}),
-    webhook: TelegramWebhookConfigSchema.prefault({}),
+      .default(DEFAULT_MAX_RETRY_AFTER_MS)
+      .meta({
+        title: '限流退避上限',
+        unit: 'ms',
+        group: 'advanced',
+        advanced: true,
+      }),
+    polling: TelegramPollingConfigSchema.prefault({}).meta({
+      title: '长轮询参数',
+      group: 'transport',
+      visibleWhen: { field: 'mode', op: 'eq', value: TelegramMode.POLLING },
+    }),
+    webhook: TelegramWebhookConfigSchema.prefault({}).meta({
+      title: 'Webhook 监听参数',
+      group: 'transport',
+      visibleWhen: { field: 'mode', op: 'eq', value: TelegramMode.WEBHOOK },
+    }),
   })
   .strict()
+  .meta({
+    title: 'Telegram Bot 协议适配器配置',
+    description:
+      '支持长轮询与 Webhook 接入 Telegram，原生支持流式原位编辑、内联审批按钮与 Forum 话题',
+    uiGroups: [
+      { id: 'connection', title: '连接与令牌', description: '接收模式与 BotFather 令牌' },
+      { id: 'transport', title: '轮询 / Webhook 传输配置', description: '随接收模式自动切换显示' },
+      {
+        id: 'advanced',
+        title: '流式与限流参数',
+        description: '编辑节流与退避重试控制',
+        collapsed: true,
+      },
+    ],
+  })
   .superRefine((value, issueCtx) => {
     if (value.botToken.trim().length === 0) {
       issueCtx.addIssue({
@@ -247,7 +335,7 @@ export type TelegramPollingConfig = z.infer<typeof TelegramPollingConfigSchema>
 /** Resolved Telegram webhook configuration type. */
 export type TelegramWebhookConfig = z.infer<typeof TelegramWebhookConfigSchema>
 
-/** Resolved validated configuration type for `@elysia-ai/adapter-telegram`. */
+/** Resolved validated configuration type for `@elysia-ai/plugin-adapter-telegram`. */
 export type TelegramConfig = z.infer<typeof TelegramConfigSchema>
 
 /** Raw input configuration accepted by {@link TelegramConfigSchema}. */

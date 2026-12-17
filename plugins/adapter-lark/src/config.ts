@@ -1,6 +1,6 @@
 /**
  * Synchronous Zod v4 configuration schema, capability baseline, dynamic secret resolution
- * (`ctx.config.getSecret()`), and secret scrubbing utilities for `@elysia-ai/adapter-lark`.
+ * (`ctx.config.getSecret()`), and secret scrubbing utilities for `@elysia-ai/plugin-adapter-lark`.
  */
 
 import {
@@ -283,50 +283,168 @@ export const LarkEnterpriseConfigSchema = z
   .strict()
 
 /**
- * Complete synchronous Zod v4 configuration schema for `@elysia-ai/adapter-lark`.
+ * Complete synchronous Zod v4 configuration schema for `@elysia-ai/plugin-adapter-lark`.
  *
  * Uses `.prefault({})` on all nested objects per Zod v4 conventions and marks
  * `appSecret`, `encryptKey`, and `verificationToken` with `.meta({ secret: true })`.
  */
 export const LarkConfigSchema = z
   .object({
-    mode: z.enum([LarkMode.WEBHOOK, LarkMode.WS]).default(LarkMode.WS),
-    appId: z.string().trim().min(MIN_NON_EMPTY_LENGTH),
-    botId: z.string().trim().min(MIN_NON_EMPTY_LENGTH).optional(),
-    appSecret: z.string().min(MIN_NON_EMPTY_LENGTH).meta({ secret: true }),
-    encryptKey: z.string().min(MIN_NON_EMPTY_LENGTH).optional().meta({ secret: true }),
-    verificationToken: z.string().min(MIN_NON_EMPTY_LENGTH).optional().meta({ secret: true }),
-    allowInsecureLocalOnly: z.boolean().default(false),
+    mode: z.enum([LarkMode.WEBHOOK, LarkMode.WS]).default(LarkMode.WS).meta({
+      title: '事件订阅模式',
+      description: 'ws 长连接无需公网回调域名（推荐）；webhook 适用于传统 HTTP 回调',
+      widget: 'segmented',
+      group: 'connection',
+    }),
+    appId: z.string().trim().min(MIN_NON_EMPTY_LENGTH).meta({
+      title: '飞书 App ID',
+      description: '飞书开放平台应用凭证中的 App ID（以 cli_ 开头）',
+      placeholder: 'cli_xxxxxxxxxxxx',
+      group: 'connection',
+    }),
+    botId: z.string().trim().min(MIN_NON_EMPTY_LENGTH).optional().meta({
+      title: '机器人 Open ID (可选)',
+      description: '留空时自动通过开放平台探测',
+      group: 'connection',
+      advanced: true,
+    }),
+    appSecret: z.string().min(MIN_NON_EMPTY_LENGTH).meta({
+      title: '飞书 App Secret',
+      description: '应用密钥，请通过密钥库安全存储',
+      secret: true,
+      secretKeyHint: 'lark_app_secret',
+      group: 'connection',
+    }),
+    encryptKey: z
+      .string()
+      .min(MIN_NON_EMPTY_LENGTH)
+      .optional()
+      .meta({
+        title: 'Webhook Encrypt Key',
+        description: '事件订阅加密密钥（Webhook 模式下启用加密与验签时填写）',
+        secret: true,
+        secretKeyHint: 'lark_encrypt_key',
+        group: 'transport',
+        visibleWhen: { field: 'mode', op: 'eq', value: LarkMode.WEBHOOK },
+      }),
+    verificationToken: z
+      .string()
+      .min(MIN_NON_EMPTY_LENGTH)
+      .optional()
+      .meta({
+        title: 'Webhook Verification Token',
+        description: '事件订阅校验令牌',
+        secret: true,
+        secretKeyHint: 'lark_verification_token',
+        group: 'transport',
+        visibleWhen: { field: 'mode', op: 'eq', value: LarkMode.WEBHOOK },
+      }),
+    allowInsecureLocalOnly: z
+      .boolean()
+      .default(false)
+      .meta({
+        title: '允许本机回环免验签（仅开发）',
+        group: 'transport',
+        advanced: true,
+        visibleWhen: { field: 'mode', op: 'eq', value: LarkMode.WEBHOOK },
+      }),
     apiBaseUrl: z
       .url()
       .refine((value) => hasAllowedProtocol(value, ALLOWED_HTTP_PROTOCOLS), {
         message: 'apiBaseUrl must use http:// or https:// protocol',
       })
-      .default(DEFAULT_LARK_API_BASE_URL),
+      .default(DEFAULT_LARK_API_BASE_URL)
+      .meta({
+        title: '开放平台 API 根地址',
+        description:
+          '飞书国内版为 https://open.feishu.cn；国际版 Lark 可切换 https://open.larksuite.com',
+        group: 'connection',
+        advanced: true,
+      }),
     wsEndpoint: z
       .url()
       .refine((value) => hasAllowedProtocol(value, ALLOWED_WS_PROTOCOLS), {
         message: 'wsEndpoint must use ws:// or wss:// protocol',
       })
-      .optional(),
+      .optional()
+      .meta({
+        title: '自定义 WS 长连接地址',
+        group: 'transport',
+        advanced: true,
+        visibleWhen: { field: 'mode', op: 'eq', value: LarkMode.WS },
+      }),
     requestTimeoutMs: z
       .number()
       .int()
       .min(MIN_REQUEST_TIMEOUT_MS)
-      .default(DEFAULT_LARK_REQUEST_TIMEOUT_MS),
+      .default(DEFAULT_LARK_REQUEST_TIMEOUT_MS)
+      .meta({
+        title: 'API 请求超时',
+        unit: 'ms',
+        group: 'advanced',
+        advanced: true,
+      }),
     cardAckWaitMs: z
       .number()
       .int()
       .min(0)
       .max(MAX_CARD_ACK_WAIT_MS)
-      .default(DEFAULT_LARK_CARD_ACK_WAIT_MS),
-    webhook: LarkWebhookConfigSchema.prefault({}),
-    ws: LarkWsConfigSchema.prefault({}),
-    streaming: LarkStreamingConfigSchema.prefault({}),
-    token: LarkTokenConfigSchema.prefault({}),
-    enterprise: LarkEnterpriseConfigSchema.prefault({}),
+      .default(DEFAULT_LARK_CARD_ACK_WAIT_MS)
+      .meta({
+        title: '交互式卡片回调等待时长',
+        unit: 'ms',
+        group: 'advanced',
+        advanced: true,
+      }),
+    webhook: LarkWebhookConfigSchema.prefault({}).meta({
+      title: 'Webhook 监听配置',
+      group: 'transport',
+      visibleWhen: { field: 'mode', op: 'eq', value: LarkMode.WEBHOOK },
+    }),
+    ws: LarkWsConfigSchema.prefault({}).meta({
+      title: 'WS 长连接心跳配置',
+      group: 'transport',
+      visibleWhen: { field: 'mode', op: 'eq', value: LarkMode.WS },
+    }),
+    streaming: LarkStreamingConfigSchema.prefault({}).meta({
+      title: '卡片流式更新节流',
+      group: 'advanced',
+      advanced: true,
+    }),
+    token: LarkTokenConfigSchema.prefault({}).meta({
+      title: 'Tenant Access Token 刷新策略',
+      group: 'advanced',
+      advanced: true,
+    }),
+    enterprise: LarkEnterpriseConfigSchema.prefault({}).meta({
+      title: '企业群角色同步',
+      group: 'advanced',
+      advanced: true,
+    }),
   })
   .strict()
+  .meta({
+    title: '飞书 / Lark 开放平台适配器配置',
+    description: '支持长连接 WebSocket 与 Webhook 事件订阅、交互式卡片 v2 与原位卡片流式更新',
+    uiGroups: [
+      {
+        id: 'connection',
+        title: '应用凭证与接入模式',
+        description: 'App ID、App Secret 与事件订阅方式',
+      },
+      {
+        id: 'transport',
+        title: '传输通道参数',
+        description: '根据 WS / Webhook 模式自动展示对应字段',
+      },
+      {
+        id: 'advanced',
+        title: '卡片流式与企业权限',
+        description: '卡片节流、Token 预刷新与群角色同步',
+        collapsed: true,
+      },
+    ],
+  })
   .superRefine((value, issueCtx) => {
     if (!hasNonEmptyCredential(value.appSecret)) {
       issueCtx.addIssue({
@@ -353,7 +471,7 @@ export type LarkTokenConfig = z.infer<typeof LarkTokenConfigSchema>
 /** Resolved Lark enterprise group role configuration type. */
 export type LarkEnterpriseConfig = z.infer<typeof LarkEnterpriseConfigSchema>
 
-/** Resolved validated configuration type for `@elysia-ai/adapter-lark`. */
+/** Resolved validated configuration type for `@elysia-ai/plugin-adapter-lark`. */
 export type LarkConfig = z.infer<typeof LarkConfigSchema>
 
 /** Raw input configuration type accepted by {@link LarkConfigSchema}. */

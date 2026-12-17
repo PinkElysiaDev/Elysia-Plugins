@@ -107,15 +107,42 @@ function isHttpOrHttpsUrl(rawUrl: string): boolean {
  */
 export const AnthropicThinkingBudgetSchema = z
   .object({
-    low: z.number().int().min(MIN_THINKING_BUDGET_TOKENS).default(DEFAULT_THINKING_BUDGET_LOW),
+    low: z
+      .number()
+      .int()
+      .min(MIN_THINKING_BUDGET_TOKENS)
+      .default(DEFAULT_THINKING_BUDGET_LOW)
+      .meta({
+        title: '低思考预算 (low)',
+        description: '轻量思考模式下的最大思考 Token 数',
+        unit: 'tokens',
+      }),
     medium: z
       .number()
       .int()
       .min(MIN_THINKING_BUDGET_TOKENS)
-      .default(DEFAULT_THINKING_BUDGET_MEDIUM),
-    high: z.number().int().min(MIN_THINKING_BUDGET_TOKENS).default(DEFAULT_THINKING_BUDGET_HIGH),
+      .default(DEFAULT_THINKING_BUDGET_MEDIUM)
+      .meta({
+        title: '中思考预算 (medium)',
+        description: '标准思考模式下的最大思考 Token 数',
+        unit: 'tokens',
+      }),
+    high: z
+      .number()
+      .int()
+      .min(MIN_THINKING_BUDGET_TOKENS)
+      .default(DEFAULT_THINKING_BUDGET_HIGH)
+      .meta({
+        title: '高思考预算 (high)',
+        description: '深度推理模式下的最大思考 Token 数',
+        unit: 'tokens',
+      }),
   })
   .strict()
+  .meta({
+    title: '扩展思考 Token 预算',
+    description: '按推理强度档位分别设置 Anthropic extended thinking 预算',
+  })
 
 function extractNormalizedModelName(
   providerId: string,
@@ -144,7 +171,7 @@ export const AnthropicModelEntrySchema = z
   .strict()
 
 /**
- * Zod v4 configuration schema for `@elysia-ai/llm-anthropic`.
+ * Zod v4 configuration schema for `@elysia-ai/plugin-llm-anthropic`.
  *
  * Compatible with native Anthropic endpoints as well as Anthropic-compatible gateways
  * (e.g. DeepSeek or GLM endpoints) via `baseUrl`, `anthropicVersion`, and `defaultHeaders`.
@@ -156,37 +183,155 @@ export const AnthropicProviderConfigSchema = z
       .regex(PROVIDER_ID_PATTERN, {
         message: 'providerId must be non-empty and cannot contain "/" or whitespace',
       })
-      .default(DEFAULT_ANTHROPIC_PROVIDER_ID),
-    displayName: z.string().min(MIN_NON_EMPTY_LENGTH).default(DEFAULT_ANTHROPIC_DISPLAY_NAME),
+      .default(DEFAULT_ANTHROPIC_PROVIDER_ID)
+      .meta({
+        title: '提供方 ID',
+        description: '模型路由前缀（默认 anthropic），与模型名组成 providerId/model',
+        placeholder: 'anthropic',
+        group: 'connection',
+      }),
+    displayName: z.string().min(MIN_NON_EMPTY_LENGTH).default(DEFAULT_ANTHROPIC_DISPLAY_NAME).meta({
+      title: '显示名称',
+      description: '在 WebUI 模型选择器中展示的名称',
+      placeholder: 'Anthropic Messages',
+      group: 'connection',
+    }),
     baseUrl: z
       .string()
       .url()
       .refine(isHttpOrHttpsUrl, { message: 'baseUrl must use http:// or https://' })
-      .default(DEFAULT_ANTHROPIC_BASE_URL),
-    apiKey: z.string().min(MIN_NON_EMPTY_LENGTH).optional().meta({ secret: true }),
-    anthropicVersion: z.string().min(MIN_NON_EMPTY_LENGTH).default(DEFAULT_ANTHROPIC_API_VERSION),
-    messagesPath: z.string().min(MIN_NON_EMPTY_LENGTH).default(DEFAULT_ANTHROPIC_MESSAGES_PATH),
-    defaultHeaders: z.record(z.string(), z.string()).default({}),
+      .default(DEFAULT_ANTHROPIC_BASE_URL)
+      .meta({
+        title: 'API 基础地址 (Base URL)',
+        description: '官方 Anthropic 或兼容 Messages 协议的中转/推理端点地址',
+        placeholder: 'https://api.anthropic.com',
+        group: 'connection',
+      }),
+    apiKey: z.string().min(MIN_NON_EMPTY_LENGTH).optional().meta({
+      title: 'API 密钥',
+      description: '支持通过密钥库安全托管后自动引用',
+      secret: true,
+      secretKeyHint: 'llm_anthropic_api_key',
+      group: 'connection',
+    }),
+    anthropicVersion: z
+      .string()
+      .min(MIN_NON_EMPTY_LENGTH)
+      .default(DEFAULT_ANTHROPIC_API_VERSION)
+      .meta({
+        title: 'Anthropic 协议版本头',
+        description: '请求头 anthropic-version 的版本号',
+        group: 'advanced',
+        advanced: true,
+      }),
+    messagesPath: z
+      .string()
+      .min(MIN_NON_EMPTY_LENGTH)
+      .default(DEFAULT_ANTHROPIC_MESSAGES_PATH)
+      .meta({
+        title: 'Messages 路径',
+        description: '相对 API 端点路径（默认 /v1/messages）',
+        group: 'advanced',
+        advanced: true,
+      }),
+    defaultHeaders: z.record(z.string(), z.string()).default({}).meta({
+      title: '自定义默认请求头',
+      description: '每次请求附加的额外 HTTP Header',
+      group: 'advanced',
+      advanced: true,
+    }),
     models: z
       .array(z.union([z.string().trim().min(MIN_NON_EMPTY_LENGTH), AnthropicModelEntrySchema]))
       .min(MIN_POSITIVE_INTEGER)
-      .default(() => [...DEFAULT_ANTHROPIC_MODELS]),
+      .default(() => [...DEFAULT_ANTHROPIC_MODELS])
+      .meta({
+        title: '启用模型列表',
+        description: '向 Agent 暴露的 Claude / 兼容模型名称列表',
+        group: 'models',
+      }),
     defaultMaxOutputTokens: z
       .number()
       .int()
       .min(MIN_POSITIVE_INTEGER)
       .max(MAX_CONFIGURED_OUTPUT_TOKENS)
-      .default(DEFAULT_ANTHROPIC_MAX_OUTPUT_TOKENS),
+      .default(DEFAULT_ANTHROPIC_MAX_OUTPUT_TOKENS)
+      .meta({
+        title: '默认最大输出 Token',
+        description: '单次回复未指定上限时使用的默认 max_tokens',
+        unit: 'tokens',
+        group: 'models',
+      }),
     requestTimeoutMs: z
       .number()
       .int()
       .min(MIN_TIMEOUT_MS)
       .max(MAX_TIMEOUT_MS)
-      .default(DEFAULT_ANTHROPIC_TIMEOUT_MS),
-    enablePromptCache: z.boolean().default(true),
-    thinkingBudgetTokens: AnthropicThinkingBudgetSchema.prefault({}),
+      .default(DEFAULT_ANTHROPIC_TIMEOUT_MS)
+      .meta({
+        title: '单次请求超时',
+        description: '等待远端 Anthropic 端点响应的最大时长',
+        unit: 'ms',
+        group: 'advanced',
+        advanced: true,
+      }),
+    enablePromptCache: z.boolean().default(true).meta({
+      title: '启用 Prompt 缓存',
+      description: '自动标记系统提示词与长对话前缀以节省 Token 成本',
+      group: 'models',
+    }),
+    thinkingBudgetTokens: AnthropicThinkingBudgetSchema.prefault({}).meta({
+      group: 'advanced',
+      advanced: true,
+    }),
   })
   .strict()
+  .meta({
+    title: 'Anthropic Messages 模型提供方配置',
+    description: '支持 Anthropic 官方 API 及兼容 Messages 协议的第三方推理网关',
+    uiGroups: [
+      { id: 'connection', title: '连接与鉴权', description: '端点地址、提供方 ID 与 API 密钥' },
+      { id: 'models', title: '模型与缓存', description: '可用模型目录、输出上限与 Prompt 缓存' },
+      {
+        id: 'advanced',
+        title: '协议与思考预算',
+        description: '协议头、扩展思考预算与超时参数',
+        collapsed: true,
+      },
+    ],
+    uiPresets: [
+      {
+        id: 'anthropic-official',
+        label: 'Anthropic 官方',
+        description: 'Claude Sonnet 4.5 / Opus 4.1',
+        values: {
+          providerId: 'anthropic',
+          displayName: 'Anthropic Messages',
+          baseUrl: 'https://api.anthropic.com',
+          models: ['claude-sonnet-4-5', 'claude-opus-4-1'],
+        },
+      },
+      {
+        id: 'deepseek-anthropic',
+        label: 'DeepSeek (Anthropic 兼容)',
+        description: '使用 DeepSeek 的 Anthropic Messages 兼容端点',
+        values: {
+          providerId: 'deepseek-anthropic',
+          displayName: 'DeepSeek (Anthropic)',
+          baseUrl: 'https://api.deepseek.com/anthropic',
+          models: ['deepseek-chat', 'deepseek-reasoner'],
+        },
+      },
+    ],
+    uiActions: [
+      {
+        id: 'discover-anthropic-models',
+        label: '探测远端可用模型',
+        rpc: 'llm/discoverModels',
+        inputFromFields: ['baseUrl', 'apiKey'],
+        staticInput: { protocol: 'anthropic' },
+      },
+    ],
+  })
   .superRefine((cfg, refinementCtx) => {
     if (cfg.apiKey === undefined || cfg.apiKey.trim().length === 0) {
       refinementCtx.addIssue({
