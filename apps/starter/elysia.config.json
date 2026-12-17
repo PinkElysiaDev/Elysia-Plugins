@@ -2,89 +2,113 @@
   // 1. JSON Schema 指针：支持编辑器自动补全与实时校验
   "$schema": "./node_modules/@elysia-ai/kernel/schemas/elysia.config.schema.json",
 
-  // 2. 配置结构主版本号（用于跨大版本自动迁移）
-  "schemaVersion": 1,
+  // 2. 配置结构主版本号（schemaVersion 2：全基础能力插件化，所有核心与扩展均统一声明在 entries[]）
+  "schemaVersion": 2,
 
-  // 3. 运行时全局配置（绝大多数为 L0 热读生效，修改即刻生效且零重启）
-  "runtime": {
-    "prefixes": ["/", "."],
-    "nicknames": ["爱莉希雅", "爱莉", "Elysia"],
-    "defaultLocale": "zh-CN",
-    "selfMessagePolicy": "observe-only",
-    // 生产环境强制禁止明文密钥，敏感字段统一引用 ${secret:*} 或 ${env:*}
-    "strictSecrets": true,
-    "permissionLevels": [
-      { "id": "blocked", "label": "已封禁", "rank": 0 },
-      { "id": "member", "label": "普通成员", "rank": 10, "tierAlias": "member" },
-      { "id": "admin", "label": "管理员", "rank": 100, "tierAlias": "admin" }
-    ],
-    "defaultChannelRouting": {
-      "mode": "shared",
-      "fallback": "claim",
-      "allowMentionOverride": true,
-      "failoverGraceMs": 30000
-    },
-    "log": {
-      "level": "info",
-      "ringBufferSize": 1000,
-      "file": {
-        "enabled": true
+  // 3. 全量声明式插件条目列表（按稳定 id 最小化热对账，WebUI 2.0 插件中心可直接可视化配置）
+  "entries": [
+    {
+      "id": "core-webui",
+      "plugin": "@elysia-ai/plugin-webui",
+      "enabled": true,
+      "config": {
+        "enabled": true,
+        "host": "127.0.0.1",
+        "port": 5140,
+        "auth": {
+          "mode": "token"
+        }
       }
     },
-    "shutdown": {
-      "drainTimeoutMs": 8000,
-      "hardTimeoutMs": 15000
+    {
+      "id": "core-database",
+      "plugin": "@elysia-ai/plugin-database",
+      "enabled": true,
+      "config": {
+        "dialect": "sqlite",
+        "url": "file:./data/elysia.db",
+        "pool": {
+          "max": 10
+        }
+      }
+    },
+    {
+      "id": "core-runtime",
+      "plugin": "@elysia-ai/plugin-runtime",
+      "enabled": true,
+      "config": {
+        "prefixes": ["/", "."],
+        "nicknames": ["爱莉希雅", "爱莉", "Elysia"],
+        "defaultLocale": "zh-CN",
+        "selfMessagePolicy": "observe-only",
+        "strictSecrets": true,
+        "permissionLevels": [
+          { "id": "blocked", "label": "已封禁", "rank": 0 },
+          { "id": "member", "label": "普通成员", "rank": 10, "tierAlias": "member" },
+          { "id": "admin", "label": "管理员", "rank": 100, "tierAlias": "admin" }
+        ],
+        "defaultChannelRouting": {
+          "mode": "shared",
+          "fallback": "claim",
+          "allowMentionOverride": true,
+          "failoverGraceMs": 30000
+        },
+        "log": {
+          "level": "info",
+          "ringBufferSize": 1000,
+          "file": {
+            "enabled": true
+          }
+        },
+        "shutdown": {
+          "drainTimeoutMs": 8000,
+          "hardTimeoutMs": 15000
+        }
+      }
+    },
+    {
+      "id": "core-agent",
+      "plugin": "@elysia-ai/plugin-agent",
+      "enabled": true,
+      "config": {
+        "defaultModel": "anthropic/claude-sonnet-4-5",
+        "maxStepsPerTurn": 24,
+        "maxConcurrentTurns": 8,
+        "defaultTemperature": 0.7,
+        "toolsSecurity": {
+          "approvalTimeoutMs": 300000
+        }
+      }
+    },
+    {
+      "id": "core-bot-agent",
+      "plugin": "@elysia-ai/plugin-bot-agent",
+      "enabled": true,
+      "config": {}
     }
-  },
-
-  // 4. 数据库配置（同方言修改 url/pool 触发 L1 子树热更，WebUI 控制平面零断连；跨方言切换触发 L2 受控重启）
-  "database": {
-    "dialect": "sqlite",
-    "url": "file:./data/elysia.db",
-    "pool": {
-      "max": 10
-    }
-  },
-
-  // 5. 常驻控制平面 WebUI 配置（零数据库硬依赖，改 host/port 触发 L2 重启）
-  // 首次启动时若未显式绑定 adminToken，将自动在 data/webui-auth.json (0600) 中生成一次性引导令牌。
-  // 如需固定静态管理员令牌，请先写入 data/secrets.json 后取消下方注释：
-  // "adminToken": "${secret:webui.admin_token}"
-  "webui": {
-    "enabled": true,
-    "host": "127.0.0.1",
-    "port": 5140,
-    "auth": {
-      "mode": "token"
-    }
-  },
-
-  // 6. Agent 内核全局默认参数（多数为 L0 热读生效）
-  "agent": {
-    "defaultModel": "anthropic/claude-sonnet-4-5",
-    "maxStepsPerTurn": 24,
-    "maxConcurrentTurns": 8,
-    "defaultTemperature": 0.7,
-    "toolsSecurity": {
-      "approvalTimeoutMs": 300000
-    }
-  },
-
-  // 7. 声明式插件 / 适配器 / 模型提供方条目列表（按稳定 id 最小化热对账）
-  // 示例条目（取消注释前请先在 data/secrets.json 或 WebUI 密钥管理中配置对应密钥）：
-  // [
-  //   {
-  //     "id": "tools-core",
-  //     "plugin": "@elysia-ai/tools-core",
-  //     "enabled": true,
-  //     "config": {}
-  //   },
-  //   {
-  //     "id": "llm-anthropic",
-  //     "plugin": "@elysia-ai/llm-anthropic",
-  //     "enabled": true,
-  //     "config": { "apiKey": "${secret:llm.anthropic_api_key}" }
-  //   }
-  // ]
-  "entries": []
+    // 扩展插件示例（也可直接在 WebUI「插件中心」或 `elysia plugin install` 一键添加与配置）：
+    // {
+    //   "id": "tools-core",
+    //   "plugin": "@elysia-ai/plugin-tools-core",
+    //   "enabled": true,
+    //   "config": {}
+    // },
+    // {
+    //   "id": "llm-openai",
+    //   "plugin": "@elysia-ai/plugin-llm-openai",
+    //   "enabled": true,
+    //   "config": {
+    //     "providerId": "openai",
+    //     "apiKey": "${secret:llm_openai_api_key}"
+    //   }
+    // },
+    // {
+    //   "id": "llm-anthropic",
+    //   "plugin": "@elysia-ai/plugin-llm-anthropic",
+    //   "enabled": true,
+    //   "config": {
+    //     "apiKey": "${secret:llm_anthropic_api_key}"
+    //   }
+    // }
+  ]
 }
