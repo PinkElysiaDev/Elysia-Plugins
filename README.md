@@ -8,19 +8,19 @@ Official general-purpose capabilities, IM platform adapters, LLM providers, and 
 - `@elysia-ai/plugin-memory` (`plugins/plugin-memory`) — Four-dimensional long-term memory (`global`/`guild`/`channel`/`user`), post-turn extraction, and Dream consolidation (`memory__entries`, `memory__extraction_cursors`)
 - `@elysia-ai/plugin-mcp` (`plugins/plugin-mcp`) — MCP client lifecycle (`stdio` & Streamable HTTP) with two-phase generational atomic tool swaps
 - `@elysia-ai/plugin-tts` (`plugins/plugin-tts`) — Multi-channel TTS synthesis (OpenAI Speech, GPT-SoVITS, Edge-TTS, HTTP templates) with headless `synthesize()` and optional local audio playback (`tts__channels`)
-- `@elysia-ai/tools-core` (`plugins/tools-core`) — Official built-in Agent tools (`core.get_time`, `core.web_fetch`, `core.runtime_status`, `core.spill_read`, `core.exec`, plus late-mounted `core.memory_recall` / `core.memory_save`)
+- `@elysia-ai/plugin-tools-core` (`plugins/tools-core`) — Official built-in Agent tools (`core.get_time`, `core.web_fetch`, `core.runtime_status`, `core.spill_read`, `core.exec`, plus late-mounted `core.memory_recall` / `core.memory_save`)
 
 ### IM Platform Adapters
-- `@elysia-ai/adapter-onebot` (`plugins/adapter-onebot`) — OneBot v11 (Forward & Reverse WebSocket)
-- `@elysia-ai/adapter-telegram` (`plugins/adapter-telegram`) — Telegram Bot API
-- `@elysia-ai/adapter-discord` (`plugins/adapter-discord`) — Discord Gateway v10 & REST
-- `@elysia-ai/adapter-lark` (`plugins/adapter-lark`) — Feishu / Lark Open Platform
-- `@elysia-ai/adapter-satori` (`plugins/adapter-satori`) — Satori v1 adapter & cross-process federation server/client
+- `@elysia-ai/plugin-adapter-onebot` (`plugins/adapter-onebot`) — OneBot v11 (Forward & Reverse WebSocket)
+- `@elysia-ai/plugin-adapter-telegram` (`plugins/adapter-telegram`) — Telegram Bot API
+- `@elysia-ai/plugin-adapter-discord` (`plugins/adapter-discord`) — Discord Gateway v10 & REST
+- `@elysia-ai/plugin-adapter-lark` (`plugins/adapter-lark`) — Feishu / Lark Open Platform
+- `@elysia-ai/plugin-adapter-satori` (`plugins/adapter-satori`) — Satori v1 adapter & cross-process federation server/client
 
 ### LLM Providers & Starter
-- `@elysia-ai/llm-openai` (`plugins/llm-openai`) — OpenAI Responses / Chat Completions streaming provider
-- `@elysia-ai/llm-anthropic` (`plugins/llm-anthropic`) — Anthropic Messages streaming & prompt caching provider
-- `@elysia-ai/starter` (`apps/starter`) — Minimal zero-code bot starter workspace
+- `@elysia-ai/plugin-llm-openai` (`plugins/llm-openai`) — OpenAI Responses / Chat Completions streaming provider (ships an author-owned `hybrid` `inline-esm` WebUI panel with one-click OpenAI/DeepSeek/OpenRouter/SiliconFlow/Ollama presets and live `llm/discoverModels` picker)
+- `@elysia-ai/plugin-llm-anthropic` (`plugins/llm-anthropic`) — Anthropic Messages streaming & prompt caching provider
+- `@elysia-ai/starter` (`apps/starter`) — Minimal zero-code bot starter workspace using `schemaVersion: 2` all-plugin config
 
 ### Design Docs (`docs/`)
 - [Plugins Documentation Index](docs/README.md)

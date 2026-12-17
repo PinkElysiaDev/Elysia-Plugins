@@ -10,7 +10,7 @@
 
 **为何拆出核心底座（L6 插件化）**：
 - 核心 `@elysia-ai/agent` 仅保留轻量 `MemoryServiceApi` / `MemoryProviderBundle` SPI 契约与 `ctx.agent.attachMemoryProvider(...)` 挂载点，核心数据库收敛为 **12 张核心表**（零闲置记忆表）；
-- 不需要长期记忆的轻量指令 Bot 无需承担额外表结构与定时提炼开销；启用本插件后自动注册 `plugin:memory` 迁移，并向 `@elysia-ai/tools-core` 延迟暴露 `core.memory_recall` / `core.memory_save` 工具。
+- 不需要长期记忆的轻量指令 Bot 无需承担额外表结构与定时提炼开销；启用本插件后自动注册 `plugin:memory` 迁移，并向 `@elysia-ai/plugin-tools-core` 延迟暴露 `core.memory_recall` / `core.memory_save` 工具。
 
 ---
 

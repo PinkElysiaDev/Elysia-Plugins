@@ -32,7 +32,7 @@ elysia web --host 127.0.0.1 --port 5140
 ### 3. 配置模型与适配器
 
 - 所有敏感凭据统一存储在 `data/secrets.json`（或在 WebUI「配置中心 → 密钥管理」录入），并在 `elysia.config.json` 中使用 `${secret:*}` / `${env:*}` 引用；
-- 在 `elysia.config.json` 的 `entries` 数组中按稳定 `id` 声明要启用的适配器（如 `@elysia-ai/adapter-onebot`）、模型提供方（`@elysia-ai/llm-anthropic` / `@elysia-ai/llm-openai`）与内置工具（`@elysia-ai/tools-core`）；
+- 在 `elysia.config.json` 的 `entries` 数组中按稳定 `id` 声明要启用的适配器（如 `@elysia-ai/plugin-adapter-onebot`）、模型提供方（`@elysia-ai/plugin-llm-anthropic` / `@elysia-ai/plugin-llm-openai`）与内置工具（`@elysia-ai/plugin-tools-core`）；
 - 修改 `runtime.*`、`entries` 或同方言 `database.url` 均支持零重启热生效，浏览器 WebSocket 连接零中断。
 
 ### 4. 自定义 Agent Skills

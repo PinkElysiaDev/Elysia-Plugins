@@ -23,24 +23,24 @@
 | `@elysia-ai/plugin-memory` | `plugins/plugin-memory/` | `ctx.memory` | `['db']` | `agent`、`identity`、`llm`、`webui` | `memory__entries`、`memory__extraction_cursors` | [61-plugin-memory.md](./61-plugin-memory.md) |
 | `@elysia-ai/plugin-mcp` | `plugins/plugin-mcp/` | `ctx.mcp` | `['agent']` | `permissions`、`webui` | 0 张表 | [62-plugin-mcp.md](./62-plugin-mcp.md) |
 | `@elysia-ai/plugin-tts` | `plugins/plugin-tts/` | `ctx.tts` | `['db']` | `audio`、`config`、`runtime`、`permissions`、`commands`、`agent`、`webui` | `tts__channels` | [65-plugin-tts.md](./65-plugin-tts.md) |
-| `@elysia-ai/tools-core` | `plugins/tools-core/` | —（注册核心工具） | `['agent']` | `permissions`、`memory`（延迟挂载） | 0 张表 | 见 Core 仓 `Elysia-AI/docs/40-modules/agent/433-tools-security-and-sandbox.md` |
+| `@elysia-ai/plugin-tools-core` | `plugins/tools-core/` | —（注册核心工具） | `['agent']` | `permissions`、`memory`（延迟挂载） | 0 张表 | 见 Core 仓 `Elysia-AI/docs/40-modules/agent/433-tools-security-and-sandbox.md` |
 
 ### 2.2 IM 平台适配器（5 个）
 
 | npm 包名 | 目录 | 协议/连接模式 | 设计与协议规范 |
 |---|---|---|---|
-| `@elysia-ai/adapter-onebot` | `plugins/adapter-onebot/` | OneBot v11 Forward WS / Reverse WS / HTTP | `Elysia-AI/docs/40-modules/protocol/413-onebot-and-adapters.md` |
-| `@elysia-ai/adapter-telegram` | `plugins/adapter-telegram/` | Telegram Bot API（Long Polling / Webhook + 流式编辑） | `Elysia-AI/docs/40-modules/protocol/413-onebot-and-adapters.md` |
-| `@elysia-ai/adapter-discord` | `plugins/adapter-discord/` | Discord Gateway v10 + REST（心跳僵尸检测 + 流式编辑） | `Elysia-AI/docs/40-modules/protocol/413-onebot-and-adapters.md` |
-| `@elysia-ai/adapter-lark` | `plugins/adapter-lark/` | 飞书 / Lark 开放平台（WS 长连接 / Webhook + 交互卡片；顶层 `cardAckWaitMs` 统一控制卡片回调等待窗） | `Elysia-AI/docs/40-modules/protocol/413-onebot-and-adapters.md` |
-| `@elysia-ai/adapter-satori` | `plugins/adapter-satori/` | Satori v1 适配器 + 跨进程双向联邦服务端/客户端 | `Elysia-AI/docs/40-modules/protocol/413-onebot-and-adapters.md` |
+| `@elysia-ai/plugin-adapter-onebot` | `plugins/adapter-onebot/` | OneBot v11 Forward WS / Reverse WS / HTTP | `Elysia-AI/docs/40-modules/protocol/413-onebot-and-adapters.md` |
+| `@elysia-ai/plugin-adapter-telegram` | `plugins/adapter-telegram/` | Telegram Bot API（Long Polling / Webhook + 流式编辑） | `Elysia-AI/docs/40-modules/protocol/413-onebot-and-adapters.md` |
+| `@elysia-ai/plugin-adapter-discord` | `plugins/adapter-discord/` | Discord Gateway v10 + REST（心跳僵尸检测 + 流式编辑） | `Elysia-AI/docs/40-modules/protocol/413-onebot-and-adapters.md` |
+| `@elysia-ai/plugin-adapter-lark` | `plugins/adapter-lark/` | 飞书 / Lark 开放平台（WS 长连接 / Webhook + 交互卡片；顶层 `cardAckWaitMs` 统一控制卡片回调等待窗） | `Elysia-AI/docs/40-modules/protocol/413-onebot-and-adapters.md` |
+| `@elysia-ai/plugin-adapter-satori` | `plugins/adapter-satori/` | Satori v1 适配器 + 跨进程双向联邦服务端/客户端 | `Elysia-AI/docs/40-modules/protocol/413-onebot-and-adapters.md` |
 
 ### 2.3 LLM Provider 与起步模板（3 个）
 
 | npm 包名 | 目录 | 职责 |
 |---|---|---|
-| `@elysia-ai/llm-openai` | `plugins/llm-openai/` | OpenAI Responses / Chat Completions 流式 Provider（支持原生工具调用、兼容端点与 `models` 字符串 / `OpenAIModelEntrySchema` 结构化能力覆盖） |
-| `@elysia-ai/llm-anthropic` | `plugins/llm-anthropic/` | Anthropic Messages 流式 Provider（支持 Prompt Caching、扩展思考块与 `models` 结构化能力覆盖） |
+| `@elysia-ai/plugin-llm-openai` | `plugins/llm-openai/` | OpenAI Responses / Chat Completions 流式 Provider（支持原生工具调用、兼容端点与 `models` 字符串 / `OpenAIModelEntrySchema` 结构化能力覆盖） |
+| `@elysia-ai/plugin-llm-anthropic` | `plugins/llm-anthropic/` | Anthropic Messages 流式 Provider（支持 Prompt Caching、扩展思考块与 `models` 结构化能力覆盖） |
 | `@elysia-ai/starter` | `apps/starter/` | 极简零代码起步模板工程（配合 `Elysia-AI/apps/cli` 一键启动） |
 
 ### 2.4 统一配置、密钥与命名约定
