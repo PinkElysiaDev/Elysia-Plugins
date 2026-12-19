@@ -12,15 +12,19 @@ import {
   type McpServerConfig,
   McpServerState,
   type McpServerStatus,
+  type McpStagedTool,
   type McpSwapResult,
+  type McpToolAnnotations,
   type McpToolCallMeta,
   type McpToolCallResult,
   type McpToolDescriptor,
   type McpTransport,
   McpTransportType,
+  ToolApprovalPolicy,
   type ToolRegistry,
+  ToolRiskLevel,
 } from '@elysia-ai/agent'
-import { type Context, type Disposable, orderedEffect } from '@elysia-ai/kernel'
+import { type Context, type Disposable, isPlainRecord, orderedEffect } from '@elysia-ai/kernel'
 import {
   McpAtomicSwapper,
   type StagedMcpGeneration,
@@ -43,7 +47,100 @@ const RECONNECT_JITTER_MIN_RATIO = 0.8
 const RECONNECT_JITTER_SPAN = 0.4
 const MIN_RECONNECT_ATTEMPT = 1
 const HTTP_STATUS_NOT_FOUND = 404
+const HTTP_STATUS_CONFLICT = 409
 const MCP_EFFECT_LABEL = 'agent:mcp-manager'
+const SCHEMA_TYPE_ANY = 'any'
+const SCHEMA_TYPE_ENUM = 'enum'
+const SCHEMA_TYPE_ARRAY = 'array'
+const SCHEMA_UNION_SEPARATOR = ' | '
+const ARRAY_TYPE_SUFFIX = '[]'
+
+/**
+ * Inspected JSON Schema parameter descriptor derived from an MCP tool's `inputSchema`.
+ */
+export interface McpInspectedToolParam {
+  /** Property name declared under `inputSchema.properties`. */
+  readonly name: string
+  /** Human-readable type summary (`string`, `integer`, `string[]`, `enum`, `string | null`, `any`). */
+  readonly type: string
+  /** Whether the property appears in `inputSchema.required`. */
+  readonly required: boolean
+  /** Optional parameter description from the JSON Schema property node. */
+  readonly description?: string
+  /** Allowed primitive values when the property declares a JSON Schema `enum`. */
+  readonly enumValues?: readonly (string | number | boolean | null)[]
+  /** Element type summary when the property is a JSON Schema `array`. */
+  readonly itemsSummary?: string
+}
+
+type McpInspectedRiskLevel =
+  | typeof ToolRiskLevel.LOW
+  | typeof ToolRiskLevel.MEDIUM
+  | typeof ToolRiskLevel.HIGH
+
+/**
+ * Rich inspection snapshot for a single active MCP tool registered by a server.
+ */
+export interface McpInspectedTool {
+  /** Raw server-local MCP tool name. */
+  readonly name: string
+  /** Canonical qualified registry name (`mcp__<serverId>__<name>`). */
+  readonly qualifiedName: string
+  /** Resolved tool description exposed to the agent and WebUI. */
+  readonly description: string
+  /** Static risk classification derived from MCP tool annotations. */
+  readonly riskLevel: McpInspectedRiskLevel
+  /** Whether the tool is declared read-only via `readOnlyHint`. */
+  readonly isReadOnly: boolean
+  /** Whether the tool is declared destructive via `destructiveHint`. */
+  readonly isDestructive: boolean
+  /** Whether invocations require approval under the compiled policy. */
+  readonly needsApproval: boolean
+  /** Whether the tool is deferred behind `tool_search`. */
+  readonly isDeferred: boolean
+  /** Optional raw MCP safety/behavior annotations advertised by the server. */
+  readonly annotations?: McpToolAnnotations
+  /** Deterministically extracted parameter metadata from `inputSchema.properties`. */
+  readonly parameters: readonly McpInspectedToolParam[]
+  /** Original JSON Schema object advertised by `tools/list`. */
+  readonly inputSchema: Readonly<Record<string, unknown>>
+}
+
+/**
+ * Rich inspection snapshot for a configured MCP server (secret-scrubbed for WebUI display).
+ */
+export interface McpInspectedServer {
+  /** Stable MCP server identifier. */
+  readonly id: string
+  /** Whether this server is currently enabled. */
+  readonly isEnabled: boolean
+  /** Transport protocol (`stdio` or `streamable_http`). */
+  readonly transport: McpTransportType
+  /** Secret-free target summary (`command args` or `origin+pathname`). */
+  readonly targetSummary: string
+  /** Connection isolation mode (`workspace` or `per_session`). */
+  readonly isolation: McpIsolationMode
+  /** Whether tools from this server are marked deferred for `tool_search`. */
+  readonly hasDeferredTools: boolean
+  /** Optional per-server request timeout override in milliseconds. */
+  readonly timeoutMs?: number
+  /** Current runtime connection state. */
+  readonly state: McpServerState
+  /** Active committed tool generation number (`0` when stopped or empty). */
+  readonly generation: number
+  /** UTC millisecond timestamp when the active generation committed. */
+  readonly committedAt?: number
+  /** Whether a validated generation is currently deferred awaiting a turn boundary. */
+  readonly hasPendingSwap: boolean
+  /** Current consecutive reconnect attempt count. */
+  readonly reconnectAttempts: number
+  /** Number of active tools currently registered for this server. */
+  readonly toolCount: number
+  /** Most recent connection or transport error message, if any. */
+  readonly lastError?: string
+  /** Rich inspected tool descriptors belonging to the active generation. */
+  readonly tools: readonly McpInspectedTool[]
+}
 
 /**
  * Factory creating a concrete {@link McpTransport} instance for a server (and optional session).
@@ -116,7 +213,7 @@ interface SessionTransportEntry {
 }
 
 interface ManagedServerRecord {
-  readonly config: McpServerConfig
+  config: McpServerConfig
   state: McpServerState
   transport: McpTransport | null
   detachListeners: readonly Disposable[]
@@ -155,6 +252,156 @@ export function computeMcpReconnectDelayMs(
 
 function formatErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
+}
+
+function isJsonPrimitive(value: unknown): value is string | number | boolean | null {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') return true
+  return typeof value === 'number' && Number.isFinite(value)
+}
+
+function formatTargetSummary(config: McpServerConfig): string {
+  if (config.transport === McpTransportType.STDIO) {
+    // Only expose executable command and args; never surface env or cwd secrets.
+    return [config.command ?? '', ...(config.args ?? [])].filter(Boolean).join(' ')
+  }
+  if (!config.url) return ''
+  try {
+    const parsed = new URL(config.url)
+    // Strip username, password, query tokens, and hash; never expose headers.
+    return `${parsed.origin}${parsed.pathname}`
+  } catch {
+    return ''
+  }
+}
+
+function extractEnumValues(
+  rawEnum: unknown,
+): readonly (string | number | boolean | null)[] | undefined {
+  if (!Array.isArray(rawEnum) || rawEnum.length === 0) return undefined
+  const values: (string | number | boolean | null)[] = []
+  for (const item of rawEnum) {
+    if (!isJsonPrimitive(item)) return undefined
+    values.push(item)
+  }
+  return Object.freeze(values)
+}
+
+function formatTypeUnion(rawType: unknown): string | undefined {
+  if (!Array.isArray(rawType)) return undefined
+  const unionParts = rawType.filter((entry): entry is string => typeof entry === 'string')
+  return unionParts.length > 0 ? unionParts.join(SCHEMA_UNION_SEPARATOR) : undefined
+}
+
+function formatArrayItemsSummary(items: Readonly<Record<string, unknown>>): string | undefined {
+  if (extractEnumValues(items.enum) !== undefined) {
+    return SCHEMA_TYPE_ENUM
+  }
+  if (typeof items.type === 'string') {
+    return items.type
+  }
+  return formatTypeUnion(items.type)
+}
+
+function formatSchemaType(node: Readonly<Record<string, unknown>>): {
+  readonly type: string
+  readonly enumValues?: readonly (string | number | boolean | null)[]
+  readonly itemsSummary?: string
+} {
+  const enumValues = extractEnumValues(node.enum)
+  if (enumValues !== undefined) {
+    return { type: SCHEMA_TYPE_ENUM, enumValues }
+  }
+  if (node.type === SCHEMA_TYPE_ARRAY) {
+    const itemsSummary = isPlainRecord(node.items) ? formatArrayItemsSummary(node.items) : undefined
+    const isSimpleItemType =
+      itemsSummary !== undefined &&
+      itemsSummary !== SCHEMA_TYPE_ENUM &&
+      !itemsSummary.includes(SCHEMA_UNION_SEPARATOR)
+    return {
+      type: isSimpleItemType ? `${itemsSummary}${ARRAY_TYPE_SUFFIX}` : SCHEMA_TYPE_ARRAY,
+      itemsSummary,
+    }
+  }
+  const unionType = formatTypeUnion(node.type)
+  if (unionType !== undefined) {
+    return { type: unionType }
+  }
+  if (typeof node.type === 'string') {
+    return { type: node.type }
+  }
+  return { type: SCHEMA_TYPE_ANY }
+}
+
+function extractToolParameters(
+  inputSchema: Readonly<Record<string, unknown>>,
+): readonly McpInspectedToolParam[] {
+  const rawProps = isPlainRecord(inputSchema.properties) ? inputSchema.properties : {}
+  const requiredSet = new Set(
+    Array.isArray(inputSchema.required)
+      ? inputSchema.required.filter((entry): entry is string => typeof entry === 'string')
+      : [],
+  )
+  const parameters: McpInspectedToolParam[] = []
+  for (const [name, propSchema] of Object.entries(rawProps)) {
+    if (!isPlainRecord(propSchema)) continue
+    const formatted = formatSchemaType(propSchema)
+    const description =
+      typeof propSchema.description === 'string' ? propSchema.description : undefined
+    parameters.push(
+      Object.freeze({
+        name,
+        type: formatted.type,
+        required: requiredSet.has(name),
+        ...(description !== undefined ? { description } : {}),
+        ...(formatted.enumValues !== undefined ? { enumValues: formatted.enumValues } : {}),
+        ...(formatted.itemsSummary !== undefined ? { itemsSummary: formatted.itemsSummary } : {}),
+      }),
+    )
+  }
+  return Object.freeze(parameters)
+}
+
+function mapInspectedRiskLevel(riskLevel: ToolRiskLevel): McpInspectedRiskLevel {
+  if (riskLevel === ToolRiskLevel.LOW) return ToolRiskLevel.LOW
+  if (riskLevel === ToolRiskLevel.HIGH || riskLevel === ToolRiskLevel.CRITICAL) {
+    return ToolRiskLevel.HIGH
+  }
+  return ToolRiskLevel.MEDIUM
+}
+
+function copyToolAnnotations(
+  annotations: McpToolAnnotations | undefined,
+): McpToolAnnotations | undefined {
+  if (annotations === undefined) return undefined
+  return Object.freeze({
+    ...(annotations.readOnlyHint !== undefined ? { readOnlyHint: annotations.readOnlyHint } : {}),
+    ...(annotations.destructiveHint !== undefined
+      ? { destructiveHint: annotations.destructiveHint }
+      : {}),
+    ...(annotations.idempotentHint !== undefined
+      ? { idempotentHint: annotations.idempotentHint }
+      : {}),
+    ...(annotations.openWorldHint !== undefined
+      ? { openWorldHint: annotations.openWorldHint }
+      : {}),
+  })
+}
+
+function buildInspectedTool(staged: McpStagedTool): McpInspectedTool {
+  const annotations = copyToolAnnotations(staged.descriptor.annotations)
+  return Object.freeze({
+    name: staged.originalName,
+    qualifiedName: staged.qualifiedName,
+    description: staged.entry.description,
+    riskLevel: mapInspectedRiskLevel(staged.entry.riskLevel),
+    isReadOnly: staged.entry.readOnly,
+    isDestructive: staged.entry.destructive,
+    needsApproval: staged.entry.needsApproval !== ToolApprovalPolicy.NEVER,
+    isDeferred: staged.entry.deferred === true,
+    ...(annotations !== undefined ? { annotations } : {}),
+    parameters: extractToolParameters(staged.descriptor.inputSchema),
+    inputSchema: staged.descriptor.inputSchema,
+  })
 }
 
 function createDefaultTransport(
@@ -270,6 +517,47 @@ export class McpManager implements McpManagerApi {
   }
 
   /**
+   * Return secret-scrubbed introspection snapshots for all configured MCP servers
+   * (both enabled and disabled), including parsed tool parameter schemas.
+   */
+  inspectServers(): readonly McpInspectedServer[] {
+    const inspected: McpInspectedServer[] = []
+    for (const record of this.#servers.values()) {
+      inspected.push(this.#buildInspectedServer(record))
+    }
+    return Object.freeze(inspected)
+  }
+
+  /**
+   * Live-toggle a configured MCP server without restarting sibling servers or the manager.
+   *
+   * @param serverId - Configured MCP server identifier.
+   * @param isEnabled - Desired runtime enabled flag.
+   * @returns Updated secret-scrubbed {@link McpInspectedServer} snapshot.
+   * @throws {ElysiaError} With `MCP_SERVER_NOT_FOUND` (404) when `serverId` is unknown.
+   */
+  async setServerEnabled(serverId: string, isEnabled: boolean): Promise<McpInspectedServer> {
+    const record = this.#getServerRecordOrThrow(serverId)
+    if (!isEnabled) {
+      record.config = Object.freeze({ ...record.config, enabled: false })
+      this.#swapper.removeServer(serverId)
+      await Promise.allSettled(this.#stopServerRecord(record, DEFAULT_MCP_SHUTDOWN_GRACE_MS))
+      return this.#buildInspectedServer(record)
+    }
+
+    if (record.config.enabled && record.transport?.isConnected) {
+      return this.#buildInspectedServer(record)
+    }
+
+    record.config = Object.freeze({ ...record.config, enabled: true })
+    this.#clearReconnectTimer(record)
+    record.reconnectAttempts = 0
+    record.lastError = undefined
+    await this.#connectAndSyncServer(record)
+    return this.#buildInspectedServer(record)
+  }
+
+  /**
    * Check whether a server currently holds a staged tool generation waiting for a turn boundary.
    *
    * @param serverId - Target MCP server identifier.
@@ -331,13 +619,13 @@ export class McpManager implements McpManagerApi {
    * @throws {ElysiaError} With `MCP_SERVER_NOT_FOUND` (404) when `serverId` is unknown.
    */
   async reloadServer(serverId: string): Promise<McpSwapResult> {
-    const record = this.#servers.get(serverId)
-    if (!record) {
+    const record = this.#getServerRecordOrThrow(serverId)
+    if (!record.config.enabled) {
       throw createMcpError(
-        McpErrorCode.SERVER_NOT_FOUND,
-        `MCP server "${serverId}" is not registered`,
+        McpErrorCode.INVALID_CONFIG,
+        `Cannot reload disabled MCP server "${serverId}"`,
         {
-          httpStatus: HTTP_STATUS_NOT_FOUND,
+          httpStatus: HTTP_STATUS_CONFLICT,
           details: { serverId },
         },
       )
@@ -349,10 +637,10 @@ export class McpManager implements McpManagerApi {
       : await this.#establishPrimaryTransport(record)
 
     const descriptors = await transport.listTools()
-    if (this.#isShuttingDown) {
+    if (!this.#isServerActive(record)) {
       throw createMcpError(
         McpErrorCode.TRANSPORT_CLOSED,
-        `MCP manager shut down while reloading "${serverId}"`,
+        `MCP manager shut down or disabled server while reloading "${serverId}"`,
         { details: { serverId } },
       )
     }
@@ -377,27 +665,78 @@ export class McpManager implements McpManagerApi {
 
     this.#swapper.clearAll()
     for (const record of this.#servers.values()) {
-      this.#clearReconnectTimer(record)
-      record.pendingStaged = null
-      record.hasQueuedRefresh = false
-      record.state = McpServerState.STOPPED
-
-      this.#detachPrimaryListeners(record)
-      if (record.transport) {
-        const transport = record.transport
-        record.transport = null
-        closeTasks.push(transport.close({ graceMs }))
-      }
-
-      for (const entry of record.sessionTransports.values()) {
-        if (entry.idleTimer !== null) clearTimeout(entry.idleTimer)
-        closeTasks.push(entry.transport.close({ graceMs }))
-      }
-      record.sessionTransports.clear()
-      record.sessionConnecting.clear()
+      closeTasks.push(...this.#stopServerRecord(record, graceMs))
     }
 
     await Promise.allSettled(closeTasks)
+  }
+
+  #getServerRecordOrThrow(serverId: string): ManagedServerRecord {
+    const record = this.#servers.get(serverId)
+    if (!record) {
+      throw createMcpError(
+        McpErrorCode.SERVER_NOT_FOUND,
+        `MCP server "${serverId}" is not registered`,
+        {
+          httpStatus: HTTP_STATUS_NOT_FOUND,
+          details: { serverId },
+        },
+      )
+    }
+    return record
+  }
+
+  #buildInspectedServer(record: ManagedServerRecord): McpInspectedServer {
+    const snapshot = this.#swapper.getActiveSnapshot(record.config.id)
+    const tools = snapshot ? snapshot.tools.map(buildInspectedTool) : []
+    return Object.freeze({
+      id: record.config.id,
+      isEnabled: record.config.enabled,
+      transport: record.config.transport,
+      targetSummary: formatTargetSummary(record.config),
+      isolation: record.config.isolation,
+      hasDeferredTools: record.config.deferredTools,
+      ...(record.config.timeoutMs !== undefined ? { timeoutMs: record.config.timeoutMs } : {}),
+      state: record.state,
+      generation: snapshot?.generation ?? 0,
+      ...(snapshot !== undefined ? { committedAt: snapshot.committedAt } : {}),
+      hasPendingSwap: record.pendingStaged !== null,
+      reconnectAttempts: record.reconnectAttempts,
+      toolCount: tools.length,
+      ...(record.lastError !== undefined ? { lastError: record.lastError } : {}),
+      tools: Object.freeze(tools),
+    })
+  }
+
+  #isServerActive(record: ManagedServerRecord): boolean {
+    return !this.#isShuttingDown && record.config.enabled
+  }
+
+  #stopServerRecord(record: ManagedServerRecord, graceMs: number): Promise<void>[] {
+    this.#clearReconnectTimer(record)
+    record.pendingStaged = null
+    record.hasQueuedRefresh = false
+    record.reconnectAttempts = 0
+    record.lastError = undefined
+    record.state = McpServerState.STOPPED
+    return this.#closeServerTransports(record, graceMs)
+  }
+
+  #closeServerTransports(record: ManagedServerRecord, graceMs: number): Promise<void>[] {
+    const closeTasks: Promise<void>[] = []
+    this.#detachPrimaryListeners(record)
+    if (record.transport) {
+      const transport = record.transport
+      record.transport = null
+      closeTasks.push(transport.close({ graceMs }))
+    }
+    for (const entry of record.sessionTransports.values()) {
+      if (entry.idleTimer !== null) clearTimeout(entry.idleTimer)
+      closeTasks.push(entry.transport.close({ graceMs }))
+    }
+    record.sessionTransports.clear()
+    record.sessionConnecting.clear()
+    return closeTasks
   }
 
   #createServerRecord(config: McpServerConfig): ManagedServerRecord {
@@ -433,14 +772,15 @@ export class McpManager implements McpManagerApi {
   }
 
   async #connectAndSyncServer(record: ManagedServerRecord): Promise<void> {
-    if (this.#isShuttingDown) return
+    if (!this.#isServerActive(record)) return
     record.state =
       record.reconnectAttempts > 0 ? McpServerState.RECONNECTING : McpServerState.CONNECTING
 
     try {
       const transport = await this.#establishPrimaryTransport(record)
+      if (!this.#isServerActive(record)) return
       const descriptors = await transport.listTools()
-      if (this.#isShuttingDown) return
+      if (!this.#isServerActive(record)) return
 
       const stageOutcome = this.#swapper.stageGeneration(this.#buildStageInput(record, descriptors))
       if (stageOutcome.ok) {
@@ -450,7 +790,7 @@ export class McpManager implements McpManagerApi {
       record.lastError = undefined
       record.state = McpServerState.READY
     } catch (error: unknown) {
-      if (this.#isShuttingDown) return
+      if (!this.#isServerActive(record)) return
       record.lastError = formatErrorMessage(error)
       this.#logger?.warn(
         { serverId: record.config.id, err: error, attempt: record.reconnectAttempts },
@@ -471,12 +811,12 @@ export class McpManager implements McpManagerApi {
     const transport = this.#transportFactory(record.config, {})
     record.transport = transport
     await transport.connect()
-    if (this.#isShuttingDown) {
+    if (!this.#isServerActive(record)) {
       record.transport = null
       await transport.close({ graceMs: DEFAULT_MCP_SHUTDOWN_GRACE_MS }).catch(() => {})
       throw createMcpError(
         McpErrorCode.TRANSPORT_CLOSED,
-        `MCP manager shut down while connecting "${record.config.id}"`,
+        `MCP manager shut down or disabled server while connecting "${record.config.id}"`,
         { details: { serverId: record.config.id } },
       )
     }
@@ -492,8 +832,9 @@ export class McpManager implements McpManagerApi {
   }
 
   #handleNotification(record: ManagedServerRecord, notification: McpNotification): void {
-    if (this.#isShuttingDown) return
-    if (notification.method !== McpMethod.TOOLS_LIST_CHANGED) return
+    if (!this.#isServerActive(record) || notification.method !== McpMethod.TOOLS_LIST_CHANGED) {
+      return
+    }
     this.#triggerBackgroundToolsRefresh(record)
   }
 
@@ -507,7 +848,7 @@ export class McpManager implements McpManagerApi {
         await this.#stageRefreshFromTransport(record)
       } finally {
         record.refreshPromise = null
-        if (record.hasQueuedRefresh && !this.#isShuttingDown) {
+        if (record.hasQueuedRefresh && this.#isServerActive(record)) {
           record.hasQueuedRefresh = false
           this.#triggerBackgroundToolsRefresh(record)
         }
@@ -518,11 +859,11 @@ export class McpManager implements McpManagerApi {
 
   async #stageRefreshFromTransport(record: ManagedServerRecord): Promise<void> {
     const transport = record.transport
-    if (!transport?.isConnected || this.#isShuttingDown) return
+    if (!transport?.isConnected || !this.#isServerActive(record)) return
 
     try {
       const descriptors = await transport.listTools()
-      if (this.#isShuttingDown) return
+      if (!this.#isServerActive(record)) return
       const stageOutcome = this.#swapper.stageGeneration(this.#buildStageInput(record, descriptors))
       if (!stageOutcome.ok) return
       this.#applyOrDeferStagedSwap(record, stageOutcome.staged)
@@ -583,7 +924,9 @@ export class McpManager implements McpManagerApi {
     closedTransport: McpTransport,
     reason?: Error,
   ): void {
-    if (this.#isShuttingDown || record.transport !== closedTransport) return
+    if (!this.#isServerActive(record) || record.transport !== closedTransport) {
+      return
+    }
     this.#detachPrimaryListeners(record)
     record.transport = null
     record.lastError = reason?.message ?? 'MCP transport closed unexpectedly'
@@ -595,7 +938,7 @@ export class McpManager implements McpManagerApi {
   }
 
   #scheduleReconnect(record: ManagedServerRecord): void {
-    if (this.#isShuttingDown) return
+    if (!this.#isServerActive(record)) return
     this.#clearReconnectTimer(record)
     const nextAttempt = record.reconnectAttempts + 1
 

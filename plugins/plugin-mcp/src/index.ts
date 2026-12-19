@@ -40,6 +40,9 @@ export {
   DEFAULT_MCP_INITIAL_RECONNECT_DELAY_MS,
   DEFAULT_MCP_MAX_RECONNECT_DELAY_MS,
   DEFAULT_MCP_PER_SESSION_IDLE_TTL_MS,
+  type McpInspectedServer,
+  type McpInspectedTool,
+  type McpInspectedToolParam,
   McpManager,
   type McpManagerConfigInput,
   type McpManagerOptions,
@@ -47,6 +50,7 @@ export {
   type McpTransportFactory,
 } from './manager.ts'
 export {
+  type ConfigMcpPatchSeam,
   createMcpPlugin,
   MCP_PACKAGE_NAME,
   MCP_SERVICE_KEY,
