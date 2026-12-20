@@ -88,7 +88,7 @@ async function signInWorkbench(page: Page, baseUrl: string): Promise<void> {
   await page.goto(baseUrl, { waitUntil: 'domcontentloaded' })
   await page.getByLabel('引导令牌或 API Token').fill(E2E_ADMIN_TOKEN)
   await page.getByRole('button', { name: '登录控制台' }).click()
-  await expect(page.getByTestId('ws-status-indicator')).toContainText('connected')
+  await expect(page.getByTestId('ws-status-indicator')).toHaveAttribute('data-status', 'connected')
 }
 
 test.describe('Elysia-Plugins MemoryPage Playwright E2E', () => {
@@ -120,7 +120,7 @@ test.describe('Elysia-Plugins MemoryPage Playwright E2E', () => {
     await editorDialog.getByTestId('memory-save-button').click()
 
     await expect(page.getByText('喜欢抹茶拿铁')).toBeVisible()
-    await expect(page.getByText('user:u-e2e-42')).toBeVisible()
+    await expect(page.getByText('用户 · u-e2e-42')).toBeVisible()
 
     await page.getByLabel('包含私密记忆').uncheck()
     await expect(page.getByText('喜欢抹茶拿铁')).toHaveCount(0)
@@ -133,9 +133,9 @@ test.describe('Elysia-Plugins MemoryPage Playwright E2E', () => {
     await expect(page.getByText('喜欢宇治抹茶')).toBeVisible()
 
     await page.reload({ waitUntil: 'domcontentloaded' })
-    await expect(page.getByTestId('ws-status-indicator')).toContainText('connected')
+    await expect(page.getByTestId('ws-status-indicator')).toHaveAttribute('data-status', 'connected')
     await page.getByRole('button', { name: '记忆浏览器' }).click()
-    await page.getByRole('tab', { name: '用户 (user)' }).click()
+    await page.getByRole('tab', { name: '用户', exact: true }).click()
     await expect(page.getByText('喜欢宇治抹茶')).toBeVisible()
 
     await page.getByLabel('删除记忆 喜欢宇治抹茶').click()
