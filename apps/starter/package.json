@@ -15,8 +15,7 @@
   "dependencies": {
     "@elysia-ai/cli": "link:../../../Elysia-AI/apps/cli",
     "@elysia-ai/plugin-adapter-onebot": "workspace:*",
-    "@elysia-ai/plugin-llm-anthropic": "workspace:*",
-    "@elysia-ai/plugin-llm-openai": "workspace:*",
+    "@elysia-ai/plugin-llm": "link:../../../Elysia-AI/plugins/plugin-llm",
     "@elysia-ai/plugin-tools-core": "workspace:*"
   },
   "license": "Apache-2.0"

@@ -94,20 +94,21 @@
     //   "config": {}
     // },
     // {
-    //   "id": "llm-openai",
-    //   "plugin": "@elysia-ai/plugin-llm-openai",
+    //   "id": "llm-default",
+    //   "plugin": "@elysia-ai/plugin-llm",
     //   "enabled": true,
     //   "config": {
-    //     "providerId": "openai",
-    //     "apiKey": "${secret:llm_openai_api_key}"
-    //   }
-    // },
-    // {
-    //   "id": "llm-anthropic",
-    //   "plugin": "@elysia-ai/plugin-llm-anthropic",
-    //   "enabled": true,
-    //   "config": {
-    //     "apiKey": "${secret:llm_anthropic_api_key}"
+    //     "sourceId": "openai",
+    //     "displayName": "OpenAI",
+    //     "baseUrl": "https://api.openai.com",
+    //     "apiKey": "${secret:llm_openai_api_key}",
+    //     "protocols": [
+    //       {
+    //         "protocolId": "openai-responses",
+    //         "enabled": true
+    //       }
+    //     ],
+    //     "models": ["gpt-5"]
     //   }
     // }
   ]

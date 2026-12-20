@@ -13,8 +13,6 @@
     { "path": "./plugins/adapter-telegram" },
     { "path": "./plugins/adapter-discord" },
     { "path": "./plugins/adapter-lark" },
-    { "path": "./plugins/adapter-satori" },
-    { "path": "./plugins/llm-anthropic" },
-    { "path": "./plugins/llm-openai" }
+    { "path": "./plugins/adapter-satori" }
   ]
 }

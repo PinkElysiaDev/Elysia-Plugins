@@ -47,8 +47,6 @@
     "@elysia-ai/plugin-adapter-onebot": "workspace:*",
     "@elysia-ai/plugin-adapter-satori": "workspace:*",
     "@elysia-ai/plugin-adapter-telegram": "workspace:*",
-    "@elysia-ai/plugin-llm-anthropic": "workspace:*",
-    "@elysia-ai/plugin-llm-openai": "workspace:*",
     "@elysia-ai/plugin-mcp": "workspace:*",
     "@elysia-ai/plugin-memory": "workspace:*",
     "@elysia-ai/plugin-tools-core": "workspace:*",

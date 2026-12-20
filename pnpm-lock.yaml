@@ -41,12 +41,6 @@ importers:
       '@elysia-ai/plugin-adapter-telegram':
         specifier: workspace:*
         version: link:plugins/adapter-telegram
-      '@elysia-ai/plugin-llm-anthropic':
-        specifier: workspace:*
-        version: link:plugins/llm-anthropic
-      '@elysia-ai/plugin-llm-openai':
-        specifier: workspace:*
-        version: link:plugins/llm-openai
       '@elysia-ai/plugin-mcp':
         specifier: workspace:*
         version: link:plugins/plugin-mcp
@@ -104,12 +98,9 @@ importers:
       '@elysia-ai/plugin-adapter-onebot':
         specifier: workspace:*
         version: link:../../plugins/adapter-onebot
-      '@elysia-ai/plugin-llm-anthropic':
-        specifier: workspace:*
-        version: link:../../plugins/llm-anthropic
-      '@elysia-ai/plugin-llm-openai':
-        specifier: workspace:*
-        version: link:../../plugins/llm-openai
+      '@elysia-ai/plugin-llm':
+        specifier: link:../../../Elysia-AI/plugins/plugin-llm
+        version: link:../../../Elysia-AI/plugins/plugin-llm
       '@elysia-ai/plugin-tools-core':
         specifier: workspace:*
         version: link:../../plugins/tools-core
@@ -198,30 +189,6 @@ importers:
       '@elysia-ai/protocol':
         specifier: link:../../../Elysia-AI/packages/protocol
         version: link:../../../Elysia-AI/packages/protocol
-      zod:
-        specifier: ^4.6.7
-        version: 4.6.7
-
-  plugins/llm-anthropic:
-    dependencies:
-      '@elysia-ai/agent':
-        specifier: link:../../../Elysia-AI/packages/agent
-        version: link:../../../Elysia-AI/packages/agent
-      '@elysia-ai/kernel':
-        specifier: link:../../../Elysia-AI/packages/kernel
-        version: link:../../../Elysia-AI/packages/kernel
-      zod:
-        specifier: ^4.6.7
-        version: 4.6.7
-
-  plugins/llm-openai:
-    dependencies:
-      '@elysia-ai/agent':
-        specifier: link:../../../Elysia-AI/packages/agent
-        version: link:../../../Elysia-AI/packages/agent
-      '@elysia-ai/kernel':
-        specifier: link:../../../Elysia-AI/packages/kernel
-        version: link:../../../Elysia-AI/packages/kernel
       zod:
         specifier: ^4.6.7
         version: 4.6.7

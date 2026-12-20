@@ -1,6 +1,6 @@
 # Elysia-Plugins
 
-Official general-purpose capabilities, IM platform adapters, LLM providers, and zero-code starter workspace for [Elysia-AI](../Elysia-AI/README.md).
+Official general-purpose capabilities, IM platform adapters, and zero-code starter workspace for [Elysia-AI](../Elysia-AI/README.md).
 
 ## Packages
 
@@ -17,10 +17,8 @@ Official general-purpose capabilities, IM platform adapters, LLM providers, and 
 - `@elysia-ai/plugin-adapter-lark` (`plugins/adapter-lark`) — Feishu / Lark Open Platform
 - `@elysia-ai/plugin-adapter-satori` (`plugins/adapter-satori`) — Satori v1 adapter & cross-process federation server/client
 
-### LLM Providers & Starter
-- `@elysia-ai/plugin-llm-openai` (`plugins/llm-openai`) — OpenAI Responses / Chat Completions streaming provider (ships an author-owned `hybrid` `inline-esm` WebUI panel with one-click OpenAI/DeepSeek/OpenRouter/SiliconFlow/Ollama presets and live `llm/discoverModels` picker)
-- `@elysia-ai/plugin-llm-anthropic` (`plugins/llm-anthropic`) — Anthropic Messages streaming & prompt caching provider
-- `@elysia-ai/starter` (`apps/starter`) — Minimal zero-code bot starter workspace using `schemaVersion: 2` all-plugin config
+### Starter & LLM Connectivity
+- `@elysia-ai/starter` (`apps/starter`) — Minimal zero-code bot starter workspace using `schemaVersion: 2` all-plugin config (points to the unified protocol-centric `@elysia-ai/plugin-llm` hosted in `../Elysia-AI/plugins/plugin-llm`)
 
 ### Design Docs (`docs/`)
 - [Plugins Documentation Index](docs/README.md)
