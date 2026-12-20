@@ -133,7 +133,10 @@ test.describe('Elysia-Plugins MemoryPage Playwright E2E', () => {
     await expect(page.getByText('喜欢宇治抹茶')).toBeVisible()
 
     await page.reload({ waitUntil: 'domcontentloaded' })
-    await expect(page.getByTestId('ws-status-indicator')).toHaveAttribute('data-status', 'connected')
+    await expect(page.getByTestId('ws-status-indicator')).toHaveAttribute(
+      'data-status',
+      'connected',
+    )
     await page.getByRole('button', { name: '记忆浏览器' }).click()
     await page.getByRole('tab', { name: '用户', exact: true }).click()
     await expect(page.getByText('喜欢宇治抹茶')).toBeVisible()
