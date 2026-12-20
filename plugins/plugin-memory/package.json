@@ -27,7 +27,7 @@
     "manifestVersion": 1,
     "kind": "service",
     "displayName": "四维长期记忆系统",
-    "description": "提供全局/服务器/频道/跨平台用户四维隔离记忆存储、回合后异步提取与定期 Dream 归并剪枝",
+    "description": "按全局、服务器、频道与用户分类保存长期记忆，对话后自动提取并定期整理合并",
     "category": "agent",
     "minEngineVersion": ">=0.1.0",
     "ownedTables": [

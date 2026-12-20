@@ -27,7 +27,7 @@
     "manifestVersion": 1,
     "kind": "service",
     "displayName": "多通道语音合成",
-    "description": "统一抽象 OpenAI Speech、GPT-SoVITS、Edge-TTS 与自定义 HTTP 模板通道，提供句级预合成与磁盘 LRU 缓存",
+    "description": "支持 OpenAI Speech、GPT-SoVITS、Edge-TTS 与自定义 HTTP 接口，支持长句预合成与本地缓存",
     "category": "media",
     "minEngineVersion": ">=0.1.0",
     "ownedTables": [

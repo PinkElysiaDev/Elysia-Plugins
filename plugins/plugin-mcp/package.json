@@ -27,7 +27,7 @@
     "manifestVersion": 1,
     "kind": "service",
     "displayName": "MCP 外部工具接入",
-    "description": "接入外部 stdio 与 Streamable HTTP MCP 服务器，提供代际原子切换、断线指数重连与动态能力位镜像",
+    "description": "接入外部 MCP 工具服务，支持本地命令行或远程 HTTP 连接，断线后自动重连",
     "category": "tools",
     "minEngineVersion": ">=0.1.0",
     "services": {

@@ -95,15 +95,15 @@ export const MemoryPluginConfigSchema = z
       .min(MIN_MAINTENANCE_INTERVAL_MS)
       .default(DEFAULT_DREAM_SWEEP_INTERVAL_MS)
       .meta({
-        title: 'Dream 定时巡检周期',
-        description: '后台定期扫描并归并重复长期记忆的时间间隔（默认 6 小时）',
+        title: '定期整理巡检间隔',
+        description: '后台自动扫描并合并重复记忆的时间间隔，默认 6 小时',
         unit: 'ms',
         group: 'dream',
         advanced: true,
       }),
     shutdownDrainMs: z.number().int().min(0).default(DEFAULT_SHUTDOWN_DRAIN_MS).meta({
-      title: '停机排空超时',
-      description: '服务关闭时等待正在执行的记忆提取任务完成的最长毫秒数',
+      title: '服务关闭等待超时',
+      description: '服务关闭时等待正在进行的记忆提取完成的最长时间',
       unit: 'ms',
       group: 'dream',
       advanced: true,
@@ -112,14 +112,12 @@ export const MemoryPluginConfigSchema = z
   .strict()
   .meta({
     title: '四维长期记忆系统配置',
-    description: '控制跨平台四维隔离记忆的召回预算、回合后提取与 Dream 定期归并策略',
     uiGroups: [
-      { id: 'recall', title: '记忆召回', description: '单次对话召回条数与 Token 预算' },
-      { id: 'extraction', title: '回合后自动提取', description: '防抖窗口与置信度信任边界' },
+      { id: 'recall', title: '记忆召回' },
+      { id: 'extraction', title: '回合后自动提取' },
       {
         id: 'dream',
-        title: 'Dream 归并剪枝',
-        description: '周期性去重合并、容量封顶与冷清理',
+        title: '定期整理与合并记忆',
         collapsed: true,
       },
     ],

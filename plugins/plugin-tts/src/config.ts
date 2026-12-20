@@ -257,14 +257,13 @@ export const TtsPluginConfig = z
     /** Default active channel identifier (`null` disables global TTS playback). */
     activeChannelId: z.string().nullable().default(null).meta({
       title: '默认激活语音通道 ID',
-      description: '留空（null）表示全局静音，不主动播报语音',
+      description: '留空表示关闭全局主动语音播报',
       placeholder: 'openai-default',
       group: 'general',
     }),
     /** Directory path (relative to workspace root or absolute) for SHA-256 disk LRU cache. */
     cacheDir: z.string().min(1).default(DEFAULT_TTS_CACHE_DIR).meta({
-      title: '音频缓存目录',
-      description: 'SHA-256 磁盘 LRU 音频缓存目录路径',
+      title: '语音缓存目录',
       group: 'cache',
     }),
     /** Maximum disk cache capacity in MiB (`10..4096`, default `512`). */
@@ -276,7 +275,7 @@ export const TtsPluginConfig = z
       .default(DEFAULT_MAX_CACHE_MB)
       .meta({
         title: '最大磁盘缓存容量',
-        description: '超出容量后按 LRU 自动清理最早缓存的语音文件',
+        description: '超出容量后自动清理最早缓存的语音文件',
         unit: 'MiB',
         group: 'cache',
       }),
@@ -289,7 +288,6 @@ export const TtsPluginConfig = z
       .default(DEFAULT_MAX_CACHE_ENTRIES)
       .meta({
         title: '最大缓存文件数量',
-        description: '缓存目录下保留的最大语音文件数',
         group: 'cache',
         advanced: true,
       }),
@@ -302,7 +300,7 @@ export const TtsPluginConfig = z
       .default(DEFAULT_PREFETCH_CONCURRENCY)
       .meta({
         title: '句级预合成并发数',
-        description: '长文本切句后并行请求上游语音合成的并发上限',
+        description: '长文本拆句后同时请求合成的最大并发数',
         group: 'general',
       }),
     /** Maximum sanitized characters spoken per `speak()` call (`50..2000`, default `400`). */
@@ -314,7 +312,6 @@ export const TtsPluginConfig = z
       .default(DEFAULT_MAX_TEXT_LENGTH)
       .meta({
         title: '单次播报最大字数',
-        description: '单次 speak() 调用允许合成的最大文本字符数',
         group: 'general',
       }),
     /** Maximum queued utterances awaiting playback (`1..100`, default `20`). */
@@ -326,7 +323,6 @@ export const TtsPluginConfig = z
       .default(DEFAULT_MAX_QUEUE_ITEMS)
       .meta({
         title: '播报队列上限',
-        description: '等待顺序播放的语音队列最大积压条数',
         group: 'general',
       }),
     /** Per-sentence upstream HTTP/WS request timeout in milliseconds (`1000..60000`, default `15000`). */
@@ -338,7 +334,6 @@ export const TtsPluginConfig = z
       .default(DEFAULT_REQUEST_TIMEOUT_MS)
       .meta({
         title: '单句合成请求超时',
-        description: '请求上游 TTS 服务接口的最大等待时长',
         unit: 'ms',
         group: 'network',
       }),
@@ -350,8 +345,8 @@ export const TtsPluginConfig = z
       .max(MAX_SEGMENT_PLAYBACK_MS)
       .optional()
       .meta({
-        title: '单段播报看门狗超时',
-        description: '防止异常音频卡死语音总线的最长单段播报上限',
+        title: '单段播报最长时间',
+        description: '避免异常音频长时间占用播放队列',
         unit: 'ms',
         group: 'network',
         advanced: true,
@@ -365,26 +360,25 @@ export const TtsPluginConfig = z
       .default(DEFAULT_SYNTHESIS_MAX_RETRIES)
       .meta({
         title: '失败自动重试次数',
-        description: '上游网络抖动或限流时的单句重试次数',
         group: 'network',
       }),
     /** Whether loopback targets (`127.0.0.1` / `localhost` / `::1`) are permitted (default `true`). */
     isLoopbackAllowed: z.boolean().default(true).meta({
       title: '允许访问本机回环端点',
-      description: '允许连接 127.0.0.1 / localhost（例如本地部署的 GPT-SoVITS）',
+      description: '开启后可连接 127.0.0.1 / localhost，例如本地部署的 GPT-SoVITS',
       group: 'network',
     }),
     /** Whether RFC1918/ULA private LAN targets are permitted (default `false`; metadata always blocked). */
     isPrivateNetworkAllowed: z.boolean().default(false).meta({
       title: '允许访问局域网私网端点',
-      description: '仅当 TTS 后端部署在可信局域网内时开启（云元数据地址始终封禁）',
+      description: '仅当语音服务部署在可信局域网内时开启',
       group: 'network',
       advanced: true,
     }),
     /** Whether plaintext `http://` is permitted on public hosts (default `false`; HTTPS required). */
     isInsecureHttpAllowed: z.boolean().default(false).meta({
       title: '允许公网明文 HTTP',
-      description: '不推荐开启；默认要求公网 TTS 服务使用 HTTPS',
+      description: '默认要求公网服务使用 HTTPS，非必要不建议开启',
       group: 'network',
       advanced: true,
     }),
@@ -392,14 +386,12 @@ export const TtsPluginConfig = z
   .strict()
   .meta({
     title: '多通道语音合成 (TTS) 配置',
-    description: '配置默认语音通道、预合成队列、磁盘 LRU 缓存与出站 SSRF 安全策略',
     uiGroups: [
-      { id: 'general', title: '常规与队列', description: '默认激活通道、并发预合成与队列上限' },
-      { id: 'cache', title: '磁盘 LRU 缓存', description: '合成音频持久化路径与空间预算' },
+      { id: 'general', title: '常规与队列' },
+      { id: 'cache', title: '语音缓存' },
       {
         id: 'network',
-        title: '网络与安全策略',
-        description: '上游超时重试与回环/内网出站权限',
+        title: '网络与访问限制',
         collapsed: true,
       },
     ],
