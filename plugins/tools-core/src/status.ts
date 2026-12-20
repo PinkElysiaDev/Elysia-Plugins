@@ -34,7 +34,7 @@ export const RuntimeStatusInputSchema = z.object({
   shouldIncludeToolNames: z
     .boolean()
     .default(false)
-    .describe('When true, include the sorted names of currently registered eager tools.'),
+    .describe('是否一并返回当前已加载的工具名称列表'),
 })
 
 /** Validated input shape accepted by `core.runtime_status`. */

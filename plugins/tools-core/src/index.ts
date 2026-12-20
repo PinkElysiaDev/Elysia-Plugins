@@ -171,7 +171,7 @@ export const ToolsCoreConfigSchema = z
       .optional()
       .meta({
         title: '默认时区 (IANA)',
-        description: 'core.get_time 未指定时区时的默认时区，如 Asia/Shanghai',
+        description: '未指定时区时默认使用，例如 Asia/Shanghai',
         placeholder: 'Asia/Shanghai',
         group: 'general',
       }),
@@ -181,7 +181,7 @@ export const ToolsCoreConfigSchema = z
         /** Whether to register `core.web_fetch` on `ctx.agent` (defaults to `true`). */
         enabled: z.boolean().default(true).meta({
           title: '启用网页抓取工具 (core.web_fetch)',
-          description: '允许 Agent 安全抓取公开网页并提取摘要（内置防 SSRF 校验）',
+          description: '允许读取公开网页并提取正文摘要，仅允许访问公网地址',
         }),
         /** Hard ceiling on bytes streamed per HTTP response (defaults to 256 KiB). */
         maxBytes: z
@@ -192,7 +192,6 @@ export const ToolsCoreConfigSchema = z
           .default(DEFAULT_WEB_FETCH_MAX_BYTES)
           .meta({
             title: '响应体最大字节数',
-            description: '单次 HTTP 抓取最多读取的原始响应字节数',
             unit: 'bytes',
             visibleWhen: { field: 'webFetch.enabled', op: 'eq', value: true },
           }),
@@ -205,7 +204,6 @@ export const ToolsCoreConfigSchema = z
           .default(DEFAULT_WEB_FETCH_MAX_CHARS)
           .meta({
             title: '返回摘要最大字符数',
-            description: '返回给模型的正文截断长度上限',
             visibleWhen: { field: 'webFetch.enabled', op: 'eq', value: true },
           }),
         /** Default per-request timeout in milliseconds (defaults to 15,000ms). */
@@ -229,7 +227,7 @@ export const ToolsCoreConfigSchema = z
           .default(DEFAULT_WEB_FETCH_MAX_REDIRECTS)
           .meta({
             title: '最大重定向跳数',
-            description: '每一跳均重新执行 SSRF 校验',
+            description: '每次跳转都会重新检查目标是否为公网地址',
             advanced: true,
             visibleWhen: { field: 'webFetch.enabled', op: 'eq', value: true },
           }),
@@ -258,7 +256,7 @@ export const ToolsCoreConfigSchema = z
         /** Whether to register memory recall/save tools when `ctx.agent.memory` exists (defaults to `true`). */
         enabled: z.boolean().default(true).meta({
           title: '启用长期记忆工具',
-          description: '在安装记忆插件时向 Agent 暴露 core.memory_recall 与 core.memory_save',
+          description: '已安装记忆插件时，允许 AI 主动读取和保存长期记忆',
         }),
       })
       .strict()
@@ -273,7 +271,7 @@ export const ToolsCoreConfigSchema = z
         /** Whether to register `core.spill_read` when `ctx.agent.spills` exists (defaults to `true`). */
         enabled: z.boolean().default(true).meta({
           title: '启用超长输出分页读取 (core.spill_read)',
-          description: '允许 Agent 分页浏览溢写到磁盘的超长工具结果',
+          description: '当工具返回内容过长被保存到文件时，允许 AI 分页读取',
         }),
         /** Default byte page size per `core.spill_read` call (defaults to `8192`). */
         defaultMaxBytes: z
@@ -304,7 +302,7 @@ export const ToolsCoreConfigSchema = z
       })
       .strict()
       .meta({
-        title: '溢写分页读取 (spillRead)',
+        title: '超长输出分页读取 (spillRead)',
         group: 'spillRead',
       })
       .prefault({}),
@@ -314,7 +312,8 @@ export const ToolsCoreConfigSchema = z
         /** Whether to register `core.exec` on `ctx.agent` (defaults to `false`). */
         enabled: z.boolean().default(false).meta({
           title: '启用沙箱命令执行 (core.exec)',
-          description: '高风险能力，默认关闭；开启后仍需管理员审批且强制 shell=false',
+          description:
+            '高风险功能，默认关闭；开启后每次执行仍需管理员确认，且不通过 shell 解析命令',
           badge: 'experimental',
         }),
         /** Per-call execution timeout in milliseconds (defaults to 30,000ms). */
@@ -352,20 +351,22 @@ export const ToolsCoreConfigSchema = z
   .strict()
   .meta({
     title: '核心基础安全工具集配置',
-    description: '控制时间、防 SSRF 网页抓取、记忆读写、溢写分页与可选命令沙箱等内置 Agent 工具',
     uiGroups: [
-      { id: 'general', title: '通用与记忆工具', description: '默认时区与记忆读写工具开关' },
-      { id: 'webFetch', title: '防 SSRF 网页抓取', description: '出站抓取体积、字符数与超时控制' },
+      { id: 'general', title: '通用与记忆工具' },
+      {
+        id: 'webFetch',
+        title: '网页抓取',
+        description: '只允许访问公网地址，可限制抓取大小与超时',
+      },
       {
         id: 'spillRead',
         title: '超长输出分页',
-        description: '大文本工具溢写文件读取参数',
         collapsed: true,
       },
       {
         id: 'exec',
         title: '命令沙箱执行（高危）',
-        description: '默认关闭，仅在受控场景显式开启',
+        description: '默认关闭，仅在受控场景下开启',
         collapsed: true,
       },
     ],

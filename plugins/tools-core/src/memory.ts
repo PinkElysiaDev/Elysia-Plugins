@@ -154,75 +154,63 @@ export const MemoryRecallInputSchema = z.object({
     .trim()
     .min(MIN_PARAM_LENGTH)
     .max(MAX_RECALL_QUERY_LENGTH)
-    .describe('Natural-language search text used to rank relevant long-term memories.'),
+    .describe('用于检索相关长期记忆的自然语言关键词'),
   scene: z
     .enum([MemoryScene.DIRECT, MemoryScene.GROUP, MemoryScene.CHANNEL])
     .optional()
-    .describe(
-      'Optional scene ("direct", "group", or "channel"). "direct" is strictly rejected unless the active session is verified as a direct conversation; group/channel scenes always force allowPrivate=false.',
-    ),
+    .describe('可选场景（"direct"、"group" 或 "channel"）；私密记忆仅限私聊会话读取'),
   platform: z
     .string()
     .trim()
     .min(MIN_PARAM_LENGTH)
     .max(MAX_SCOPE_SEGMENT_LENGTH)
     .optional()
-    .describe(
-      'Platform identifier for guild/channel recall (for non-admins, must match active session platform).',
-    ),
+    .describe('按群聊或频道检索时的平台标识'),
   guildId: z
     .string()
     .trim()
     .min(MIN_PARAM_LENGTH)
     .max(MAX_SCOPE_SEGMENT_LENGTH)
     .optional()
-    .describe(
-      'Optional guild/server identifier (for non-admins, must match active session guildId).',
-    ),
+    .describe('可选服务器或群组 ID'),
   channelId: z
     .string()
     .trim()
     .min(MIN_PARAM_LENGTH)
     .max(MAX_SCOPE_SEGMENT_LENGTH)
     .optional()
-    .describe(
-      'Optional channel/group identifier (for non-admins, must match active session channelId).',
-    ),
+    .describe('可选频道或群聊 ID'),
   userId: z
     .string()
     .trim()
     .min(MIN_PARAM_LENGTH)
     .max(MAX_SCOPE_SEGMENT_LENGTH)
     .optional()
-    .describe(
-      'Optional unified internal user ID. Defaults to the authenticated caller principal.userId.',
-    ),
+    .describe('可选用户 ID，默认使用当前发起请求的用户'),
   shouldIncludePublicUserMemories: z
     .boolean()
     .default(true)
-    .describe(
-      'Include explicitly public user memories in group/channel scenes; private memories are always blocked.',
-    ),
+    .describe('是否在群聊或频道中附带公开的用户记忆（私密记忆不会带出）'),
   categories: z
     .array(z.enum(MEMORY_CATEGORY_VALUES))
     .min(1)
     .max(MAX_CATEGORY_FILTER_COUNT)
     .optional()
-    .describe('Optional category allowlist filtering recalled entries.'),
+    .describe('可选记忆分类过滤列表'),
   maxItems: z
     .number()
     .int()
     .min(MIN_MEMORY_RECALL_ITEMS)
     .max(MAX_MEMORY_RECALL_ITEMS)
     .optional()
-    .describe('Optional maximum number of memory items to return (1..50).'),
+    .describe('最多返回的记忆条数（1..50）'),
   maxTokens: z
     .number()
     .int()
     .min(MIN_MEMORY_RECALL_TOKENS)
     .max(MAX_MEMORY_RECALL_TOKENS)
     .optional()
-    .describe('Optional token budget ceiling for recalled entries (200..8000).'),
+    .describe('返回记忆内容的 Token 预算上限（200..8000）'),
 })
 
 /** Validated raw input shape accepted by `core.memory_recall`. */
@@ -239,58 +227,54 @@ export const MemorySaveInputSchema = z.object({
       ToolMemoryNamespace.CHANNEL,
       ToolMemoryNamespace.USER,
     ])
-    .describe('Target 4D memory namespace dimension ("global", "guild", "channel", or "user").'),
+    .describe('目标记忆范围（"global"、"guild"、"channel" 或 "user"）'),
   namespaceId: z
     .string()
     .trim()
     .min(MIN_PARAM_LENGTH)
     .max(MAX_NAMESPACE_ID_LENGTH)
     .optional()
-    .describe(
-      'Target namespace ID ("*" for global, "<platform>:<id>" for guild/channel, or internal userId for user).',
-    ),
+    .describe('目标范围 ID（全局为 "*"，群组/频道为 "<平台>:<ID>"，用户为 userId）'),
   platform: z
     .string()
     .trim()
     .min(MIN_PARAM_LENGTH)
     .max(MAX_SCOPE_SEGMENT_LENGTH)
     .optional()
-    .describe('Optional platform name paired with scopeId for guild/channel namespaces.'),
+    .describe('与 scopeId 搭配使用的平台名称'),
   scopeId: z
     .string()
     .trim()
     .min(MIN_PARAM_LENGTH)
     .max(MAX_SCOPE_SEGMENT_LENGTH)
     .optional()
-    .describe('Optional raw guildId or channelId paired with platform for guild/channel writes.'),
+    .describe('与 platform 搭配使用的原始服务器或频道 ID'),
   category: z
     .enum(MEMORY_CATEGORY_VALUES)
     .default(MemoryCategory.FACT)
-    .describe('Memory category ("fact", "preference", "rule", "summary", or "episode").'),
+    .describe('记忆分类（"fact"、"preference"、"rule"、"summary" 或 "episode"）'),
   title: z
     .string()
     .trim()
     .min(MIN_PARAM_LENGTH)
     .max(MAX_MEMORY_TITLE_LENGTH)
-    .describe('Concise title summarizing the persisted memory (max 160 chars).'),
+    .describe('概括该条记忆的简短标题（最多 160 字）'),
   content: z
     .string()
     .trim()
     .min(MIN_PARAM_LENGTH)
     .max(MAX_MEMORY_CONTENT_LENGTH)
-    .describe('Durable memory body text to store (max 4000 chars).'),
+    .describe('要保存的长期记忆正文（最多 4000 字）'),
   visibility: z
     .enum([MemoryVisibility.PRIVATE, MemoryVisibility.PUBLIC])
     .optional()
-    .describe(
-      'Optional visibility ("private" or "public"). Defaults fail-closed to "private" for user memories.',
-    ),
+    .describe('可见性（"private" 或 "public"），用户记忆默认仅自己可见'),
   confidence: z
     .number()
     .min(MIN_MEMORY_CONFIDENCE)
     .max(MAX_MEMORY_CONFIDENCE)
     .default(DEFAULT_MEMORY_CONFIDENCE)
-    .describe('Confidence score within [0, 1] (defaults to 0.8).'),
+    .describe('记忆置信度（0 到 1，默认 0.8）'),
 })
 
 /** Validated raw input shape accepted by `core.memory_save`. */

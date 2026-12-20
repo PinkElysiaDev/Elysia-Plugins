@@ -60,16 +60,14 @@ export const GetTimeInputSchema = z.object({
     .min(MIN_PARAM_LENGTH)
     .max(MAX_TIMEZONE_LENGTH)
     .optional()
-    .describe(
-      'Optional IANA time zone identifier (e.g. "UTC", "Asia/Shanghai", "America/New_York"). Defaults to the host local time zone.',
-    ),
+    .describe('可选 IANA 时区名称，如 "UTC"、"Asia/Shanghai"；留空则使用本机时区'),
   locale: z
     .string()
     .trim()
     .min(MIN_PARAM_LENGTH)
     .max(MAX_LOCALE_LENGTH)
     .optional()
-    .describe('Optional BCP-47 locale tag for human-readable formatting (e.g. "en-US", "zh-CN").'),
+    .describe('可选语言地区格式标签，如 "zh-CN"、"en-US"'),
 })
 
 /** Validated raw input shape accepted by `core.get_time`. */

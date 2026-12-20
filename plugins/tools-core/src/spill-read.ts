@@ -59,35 +59,28 @@ export const SpillReadInputSchema = z.object({
     .min(MIN_PARAM_LENGTH)
     .max(MAX_SPILL_PATH_LENGTH)
     .optional()
-    .describe(
-      'Relative POSIX spill path from a SpillLocator (e.g. "2026-12/<uuidv7>.txt"). Rejects traversal and absolute paths.',
-    ),
+    .describe('超长输出文件的相对路径，例如 "2026-12/<id>.txt"'),
   spillId: z
     .string()
     .trim()
     .min(MIN_PARAM_LENGTH)
     .max(MAX_SPILL_ID_LENGTH)
     .optional()
-    .describe('Canonical UUIDv7 spill identifier from a SpillLocator (alternative to path).'),
-  offsetBytes: z
-    .number()
-    .int()
-    .min(0)
-    .default(0)
-    .describe('Starting UTF-8 byte offset within the immutable spill file (defaults to 0).'),
+    .describe('超长输出记录的唯一 ID（与 path 二选一）'),
+  offsetBytes: z.number().int().min(0).default(0).describe('起始读取字节偏移量，默认为 0'),
   maxBytes: z
     .number()
     .int()
     .min(1)
     .max(MAX_SPILL_READ_BYTES)
     .optional()
-    .describe('Maximum UTF-8 byte budget for this page (defaults to 8192, capped at 65536).'),
+    .describe('单页最多读取的字节数（默认 8192，上限 65536）'),
   expectedSha256: z
     .string()
     .trim()
     .regex(SHA256_HEX_PATTERN, 'Expected a 64-character hexadecimal SHA-256 digest')
     .optional()
-    .describe('Optional expected 64-char SHA-256 hex digest verified prior to returning bytes.'),
+    .describe('预期的文件校验值（可选，用于读取前核对内容完整性）'),
 })
 
 /** Validated raw input shape accepted by `core.spill_read`. */

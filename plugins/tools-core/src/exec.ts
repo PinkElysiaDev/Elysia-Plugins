@@ -64,26 +64,26 @@ export const ExecToolInputSchema = z
       .trim()
       .min(MIN_NON_EMPTY_LENGTH)
       .max(MAX_COMMAND_LENGTH)
-      .describe('Executable name or path invoked directly with shell=false (no shell pipeline).'),
+      .describe('直接执行的可执行程序名称或路径（不经过 shell 解释器）'),
     args: z
       .array(z.string().max(MAX_ARG_LENGTH))
       .max(MAX_ARGS_COUNT)
       .default([])
-      .describe('Explicit argv array passed directly to the executable.'),
+      .describe('传递给可执行程序的命令行参数列表'),
     cwd: z
       .string()
       .trim()
       .min(MIN_NON_EMPTY_LENGTH)
       .max(MAX_CWD_LENGTH)
       .optional()
-      .describe('Optional working directory inside the configured sandbox workspace root.'),
+      .describe('工作目录（可选，位于工作区根目录内）'),
     escalationJustification: z
       .string()
       .trim()
       .min(MIN_NON_EMPTY_LENGTH)
       .max(MAX_JUSTIFICATION_LENGTH)
       .optional()
-      .describe('Optional human-audited rationale requesting a one-shot sandbox escalation.'),
+      .describe('申请单次放宽沙箱限制的说明理由（需人工审核）'),
   })
   .strict()
 

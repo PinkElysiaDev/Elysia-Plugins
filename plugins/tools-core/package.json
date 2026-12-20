@@ -27,7 +27,7 @@
     "manifestVersion": 1,
     "kind": "tool",
     "displayName": "核心基础安全工具集",
-    "description": "提供时区时间查询、防 SSRF 网页摘要抓取与运行状态只读工具",
+    "description": "提供时间查询、网页摘要抓取（仅允许访问公网地址）与运行状态查看等内置工具",
     "category": "tools",
     "minEngineVersion": ">=0.1.0",
     "services": {

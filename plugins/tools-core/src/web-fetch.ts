@@ -237,21 +237,21 @@ export const WebFetchInputSchema = z.object({
     .trim()
     .min(MIN_URL_LENGTH)
     .max(MAX_URL_LENGTH)
-    .describe('Public HTTP or HTTPS URL to fetch in read-only mode.'),
+    .describe('要读取的公开网页 URL（仅支持 http:// 或 https://）'),
   maxBytes: z
     .number()
     .int()
     .min(MIN_RESPONSE_BYTES)
     .max(MAX_RESPONSE_BYTES_LIMIT)
     .optional()
-    .describe('Optional response byte budget (clamped by configured tool ceiling).'),
+    .describe('本次最多读取的响应字节数（不超过工具上限）'),
   timeoutMs: z
     .number()
     .int()
     .min(MIN_FETCH_TIMEOUT_MS)
     .max(MAX_FETCH_TIMEOUT_MS)
     .optional()
-    .describe('Optional per-request timeout in milliseconds (clamped by configured tool ceiling).'),
+    .describe('单次请求超时时间，单位毫秒（不超过工具上限）'),
 })
 
 /** Validated input shape accepted by `core.web_fetch`. */
