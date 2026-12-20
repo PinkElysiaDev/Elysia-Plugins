@@ -188,7 +188,7 @@ export const TelegramConfigSchema = z
   .object({
     mode: z.enum([TelegramMode.POLLING, TelegramMode.WEBHOOK]).default(TelegramMode.POLLING).meta({
       title: '接收模式',
-      description: 'polling 长轮询无需公网域名；webhook 适合公网反代或挂载至 WebUI',
+      description: '长轮询 (polling) 无需公网域名；webhook 适合公网反代或挂载到 WebUI',
       widget: 'segmented',
       group: 'connection',
     }),
@@ -201,14 +201,14 @@ export const TelegramConfigSchema = z
     }),
     apiBaseUrl: z.url().default(DEFAULT_TELEGRAM_API_BASE_URL).meta({
       title: 'Bot API 地址',
-      description: '默认使用官方 API，也可填写自建 Bot API Server 地址',
+      description: '默认使用官方地址，也可填写自建 Bot API 服务器地址',
       placeholder: 'https://api.telegram.org',
       group: 'connection',
       advanced: true,
     }),
     selfId: z.string().min(1).optional().meta({
       title: '机器人 ID (可选)',
-      description: '留空时启动自动调用 getMe 获取',
+      description: '留空时启动后自动获取',
       group: 'connection',
       advanced: true,
     }),
@@ -229,8 +229,8 @@ export const TelegramConfigSchema = z
       .min(0)
       .default(TELEGRAM_MIN_EDIT_INTERVAL_MS)
       .meta({
-        title: '流式消息原位编辑最小间隔',
-        description: '控制流式回复编辑频率以避免触发 Telegram 429 限流',
+        title: '流式消息编辑最小间隔',
+        description: '控制流式更新消息的频率，避免触发 Telegram 限流',
         unit: 'ms',
         group: 'advanced',
         advanced: true,
@@ -241,7 +241,7 @@ export const TelegramConfigSchema = z
       .min(0)
       .default(DEFAULT_CALLBACK_ANSWER_FALLBACK_DELAY_MS)
       .meta({
-        title: '内联按钮回调兜底应答延迟',
+        title: '内联按钮回调自动应答延迟',
         unit: 'ms',
         group: 'advanced',
         advanced: true,
@@ -282,15 +282,12 @@ export const TelegramConfigSchema = z
   .strict()
   .meta({
     title: 'Telegram Bot 协议适配器配置',
-    description:
-      '支持长轮询与 Webhook 接入 Telegram，原生支持流式原位编辑、内联审批按钮与 Forum 话题',
     uiGroups: [
-      { id: 'connection', title: '连接与令牌', description: '接收模式与 BotFather 令牌' },
-      { id: 'transport', title: '轮询 / Webhook 传输配置', description: '随接收模式自动切换显示' },
+      { id: 'connection', title: '连接与令牌' },
+      { id: 'transport', title: '轮询 / Webhook 传输配置' },
       {
         id: 'advanced',
         title: '流式与限流参数',
-        description: '编辑节流与退避重试控制',
         collapsed: true,
       },
     ],

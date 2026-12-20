@@ -292,7 +292,7 @@ export const LarkConfigSchema = z
   .object({
     mode: z.enum([LarkMode.WEBHOOK, LarkMode.WS]).default(LarkMode.WS).meta({
       title: '事件订阅模式',
-      description: 'ws 长连接无需公网回调域名（推荐）；webhook 适用于传统 HTTP 回调',
+      description: '长连接 (ws) 无需公网回调域名（推荐）；webhook 适用于传统 HTTP 回调',
       widget: 'segmented',
       group: 'connection',
     }),
@@ -304,13 +304,12 @@ export const LarkConfigSchema = z
     }),
     botId: z.string().trim().min(MIN_NON_EMPTY_LENGTH).optional().meta({
       title: '机器人 Open ID (可选)',
-      description: '留空时自动通过开放平台探测',
+      description: '留空时启动后自动获取',
       group: 'connection',
       advanced: true,
     }),
     appSecret: z.string().min(MIN_NON_EMPTY_LENGTH).meta({
       title: '飞书 App Secret',
-      description: '应用密钥，请通过密钥库安全存储',
       secret: true,
       secretKeyHint: 'lark_app_secret',
       group: 'connection',
@@ -321,7 +320,7 @@ export const LarkConfigSchema = z
       .optional()
       .meta({
         title: 'Webhook Encrypt Key',
-        description: '事件订阅加密密钥（Webhook 模式下启用加密与验签时填写）',
+        description: 'Webhook 模式下启用事件加密与验签时填写',
         secret: true,
         secretKeyHint: 'lark_encrypt_key',
         group: 'transport',
@@ -333,7 +332,6 @@ export const LarkConfigSchema = z
       .optional()
       .meta({
         title: 'Webhook Verification Token',
-        description: '事件订阅校验令牌',
         secret: true,
         secretKeyHint: 'lark_verification_token',
         group: 'transport',
@@ -357,7 +355,7 @@ export const LarkConfigSchema = z
       .meta({
         title: '开放平台 API 根地址',
         description:
-          '飞书国内版为 https://open.feishu.cn；国际版 Lark 可切换 https://open.larksuite.com',
+          '飞书国内版为 https://open.feishu.cn；国际版 Lark 可填 https://open.larksuite.com',
         group: 'connection',
         advanced: true,
       }),
@@ -425,22 +423,18 @@ export const LarkConfigSchema = z
   .strict()
   .meta({
     title: '飞书 / Lark 开放平台适配器配置',
-    description: '支持长连接 WebSocket 与 Webhook 事件订阅、交互式卡片 v2 与原位卡片流式更新',
     uiGroups: [
       {
         id: 'connection',
         title: '应用凭证与接入模式',
-        description: 'App ID、App Secret 与事件订阅方式',
       },
       {
         id: 'transport',
         title: '传输通道参数',
-        description: '根据 WS / Webhook 模式自动展示对应字段',
       },
       {
         id: 'advanced',
         title: '卡片流式与企业权限',
-        description: '卡片节流、Token 预刷新与群角色同步',
         collapsed: true,
       },
     ],

@@ -27,7 +27,7 @@
     "manifestVersion": 1,
     "kind": "adapter",
     "displayName": "Satori v1 联邦适配器",
-    "description": "Satori v1 双向联邦协议适配器插件（支持 Server 对外暴露与 Client 接入外部 Satori 生态）",
+    "description": "接入外部 Satori v1 服务端（如 Koishi / Chronocat），或对外提供 Satori v1 服务",
     "category": "adapter",
     "minEngineVersion": ">=0.1.0",
     "services": {

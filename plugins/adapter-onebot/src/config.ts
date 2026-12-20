@@ -286,7 +286,6 @@ export const OneBotConfigSchema = z
       .default(OneBotMode.WS)
       .meta({
         title: '接入模式',
-        description: '正向 WebSocket (ws)、反向 WebSocket (ws-reverse) 或 HTTP 双向模式',
         widget: 'segmented',
         group: 'connection',
       }),
@@ -295,20 +294,18 @@ export const OneBotConfigSchema = z
       .optional()
       .meta({
         title: '服务端端点 URL',
-        description: '正向 ws:// 或 HTTP 上游 OneBot 实现地址',
+        description: '上游 OneBot 服务的连接地址',
         placeholder: 'ws://127.0.0.1:3001',
         group: 'connection',
         visibleWhen: { field: 'mode', op: 'in', value: [OneBotMode.WS, OneBotMode.HTTP] },
       }),
     listen: OneBotListenConfigSchema.optional().meta({
       title: '本地监听配置',
-      description: '反向 WS 或 HTTP 回调监听地址与端口',
       group: 'connection',
       visibleWhen: { field: 'mode', op: 'in', value: [OneBotMode.WS_REVERSE, OneBotMode.HTTP] },
     }),
     accessToken: z.string().min(1).optional().meta({
       title: 'Access Token',
-      description: 'OneBot 鉴权令牌（强烈建议通过密钥库引用）',
       secret: true,
       secretKeyHint: 'onebot_access_token',
       group: 'connection',
@@ -319,7 +316,7 @@ export const OneBotConfigSchema = z
       .optional()
       .meta({
         title: 'HTTP Webhook 验签密钥',
-        description: 'HTTP 模式下校验 X-Signature HMAC 的密钥',
+        description: '用于校验 HTTP 回调请求的 X-Signature 签名',
         secret: true,
         secretKeyHint: 'onebot_webhook_secret',
         group: 'connection',
@@ -327,13 +324,13 @@ export const OneBotConfigSchema = z
       }),
     allowInsecureLocalOnly: z.boolean().default(false).meta({
       title: '允许本机回环免鉴权（仅开发）',
-      description: '仅在 listen.host 为 127.0.0.1 / localhost 时允许免令牌调试',
+      description: '仅当监听地址为 127.0.0.1 或 localhost 时可跳过令牌校验',
       group: 'security',
       advanced: true,
     }),
     selfId: z.string().min(1).optional().meta({
       title: '机器人 QQ 号 (selfId)',
-      description: '可选显式指定，留空则连接后自动探测',
+      description: '留空时连接后自动获取',
       group: 'connection',
     }),
     actionTimeoutMs: z
@@ -343,7 +340,6 @@ export const OneBotConfigSchema = z
       .default(DEFAULT_ACTION_TIMEOUT_MS)
       .meta({
         title: 'API 调用超时',
-        description: '等待 OneBot 动作回执的最大毫秒数',
         unit: 'ms',
         group: 'advanced',
         advanced: true,
@@ -354,7 +350,7 @@ export const OneBotConfigSchema = z
       advanced: true,
     }),
     cardSecurity: OneBotCardSecurityConfigSchema.prefault({}).meta({
-      title: 'JSON/XML 卡片防钓鱼净化',
+      title: '卡片消息防钓鱼处理',
       group: 'security',
       advanced: true,
     }),
@@ -367,20 +363,16 @@ export const OneBotConfigSchema = z
   .strict()
   .meta({
     title: 'OneBot v11 协议适配器配置',
-    description:
-      '支持正向 WS、反向 WS 与 HTTP 三模接入 QQ/OneBot 11 实现，内置限流与防钓鱼卡片净化',
     uiGroups: [
-      { id: 'connection', title: '连接与鉴权', description: '接入模式、端点地址与访问令牌' },
+      { id: 'connection', title: '连接与鉴权' },
       {
         id: 'security',
         title: '安全与防钓鱼',
-        description: '入站安全与卡片消息净化策略',
         collapsed: true,
       },
       {
         id: 'advanced',
         title: '限流与媒体缓存',
-        description: '令牌桶限流、超时与媒体缓存',
         collapsed: true,
       },
     ],

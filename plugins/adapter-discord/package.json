@@ -27,7 +27,7 @@
     "manifestVersion": 1,
     "kind": "adapter",
     "displayName": "Discord 协议适配器",
-    "description": "Discord Gateway WebSocket 与 REST 适配器（支持 Thread、ActionRow 按钮、Embed 卡片与原位流式编辑）",
+    "description": "接入 Discord 机器人，支持子区 Thread、交互按钮、Embed 卡片与流式更新消息",
     "category": "adapter",
     "minEngineVersion": ">=0.1.0",
     "services": {

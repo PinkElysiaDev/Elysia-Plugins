@@ -27,7 +27,7 @@
     "manifestVersion": 1,
     "kind": "adapter",
     "displayName": "Telegram 协议适配器",
-    "description": "Telegram Bot API 适配器（支持长轮询/Webhook、原位流式编辑、InlineKeyboard 审批按钮与 Forum Thread）",
+    "description": "接入 Telegram Bot API，支持长轮询与 Webhook、消息流式更新、内联按钮与话题群组",
     "category": "adapter",
     "minEngineVersion": ">=0.1.0",
     "services": {

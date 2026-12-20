@@ -27,7 +27,7 @@
     "manifestVersion": 1,
     "kind": "adapter",
     "displayName": "飞书 Lark 协议适配器",
-    "description": "飞书/Lark 开放平台适配器（支持长连接 WS/Webhook、交互式卡片 v2、回调验签与原位卡片流式更新）",
+    "description": "接入飞书 / Lark 开放平台，支持长连接或 Webhook 接收、交互卡片与流式更新",
     "category": "adapter",
     "minEngineVersion": ">=0.1.0",
     "services": {

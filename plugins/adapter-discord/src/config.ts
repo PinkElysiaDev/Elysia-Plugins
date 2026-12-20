@@ -201,14 +201,14 @@ export const DiscordConfigSchema = z
   .object({
     token: z.string().min(1).meta({
       title: 'Discord Bot Token',
-      description: '在 Discord Developer Portal 创建的机器人令牌',
+      description: '在 Discord 开发者后台创建的机器人令牌',
       secret: true,
       secretKeyHint: 'discord_bot_token',
       group: 'connection',
     }),
     applicationId: z.string().min(1).optional().meta({
       title: 'Application ID',
-      description: '注册斜杠命令时所需的应用 ID（留空时自动从 Ready 事件解析）',
+      description: '注册斜杠命令所需的应用 ID；留空时连接后自动获取',
       group: 'connection',
     }),
     apiBaseUrl: z.url().default(DISCORD_DEFAULT_API_BASE_URL).meta({
@@ -229,12 +229,12 @@ export const DiscordConfigSchema = z
       }),
     slashCommands: z.array(DiscordSlashCommandSchema).default([]).meta({
       title: '声明式斜杠命令列表',
-      description: '启动时自动同步到 Discord 的 Application Commands',
+      description: '启动后自动同步到 Discord 的斜杠命令',
       group: 'commands',
     }),
     slashCommandGuildIds: z.array(z.string().min(1)).default([]).meta({
       title: '斜杠命令限定服务器 ID',
-      description: '留空注册为全局命令；填写测试服 Guild ID 可立即生效',
+      description: '留空注册为全局命令；填写测试服务器 ID 可立即生效',
       group: 'commands',
     }),
     gateway: DiscordGatewayConfigSchema.prefault({}).meta({
@@ -248,7 +248,7 @@ export const DiscordConfigSchema = z
       advanced: true,
     }),
     streaming: DiscordStreamingConfigSchema.prefault({}).meta({
-      title: '流式消息原位编辑节流',
+      title: '流式消息编辑节流',
       group: 'advanced',
       advanced: true,
     }),
@@ -256,19 +256,17 @@ export const DiscordConfigSchema = z
   .strict()
   .meta({
     title: 'Discord 协议适配器配置',
-    description: '接入 Discord Gateway v10 与 REST，支持子区 Thread、ActionRow 交互按钮与流式编辑',
     uiGroups: [
-      { id: 'connection', title: '令牌与基础连接', description: 'Bot Token 与 Application ID' },
+      { id: 'connection', title: '令牌与基础连接' },
       {
         id: 'commands',
         title: '斜杠命令同步',
-        description: '配置自动注册的斜杠命令与生效服务器',
         collapsed: true,
       },
       {
         id: 'advanced',
         title: 'Gateway 与限流参数',
-        description: 'Intents 权限位、分片与编辑节流',
+        description: '权限、分片与消息编辑频率',
         collapsed: true,
       },
     ],

@@ -141,13 +141,12 @@ export const SatoriAdapterConfigSchema = z
       .default(SatoriAdapterMode.CLIENT)
       .meta({
         title: 'Satori 运行角色',
-        description: 'client 接入外部 Satori 服务端；server 对外暴露 Satori 服务；both 同时启用',
+        description: 'client 连接外部服务端；server 对外提供服务；both 同时启用',
         widget: 'segmented',
         group: 'general',
       }),
     server: SatoriAdapterServerConfigSchema.prefault({}).meta({
       title: 'Satori 服务端配置',
-      description: '对外暴露 Satori v1 HTTP/WS 协议的监听地址与鉴权令牌',
       group: 'server',
       visibleWhen: {
         field: 'mode',
@@ -157,7 +156,7 @@ export const SatoriAdapterConfigSchema = z
     }),
     client: SatoriAdapterClientConfigSchema.prefault({}).meta({
       title: 'Satori 客户端配置',
-      description: '连接到外部 Satori v1 服务端（如 Koishi / Chronocat）的端点与令牌',
+      description: '连接到外部 Satori 服务端（如 Koishi / Chronocat）',
       group: 'client',
       visibleWhen: {
         field: 'mode',
@@ -168,12 +167,11 @@ export const SatoriAdapterConfigSchema = z
   })
   .strict()
   .meta({
-    title: 'Satori v1 双向联邦适配器配置',
-    description: '支持作为客户端接入外部 Satori 生态，或作为服务端向外联邦暴露本地平台能力',
+    title: 'Satori v1 适配器配置',
     uiGroups: [
-      { id: 'general', title: '运行模式', description: '选择 Client、Server 或双向模式' },
-      { id: 'client', title: '客户端连接', description: '远端 Satori 端点地址、令牌与心跳参数' },
-      { id: 'server', title: '服务端暴露', description: '监听端口、WebUI 挂载与事件重放缓冲' },
+      { id: 'general', title: '运行模式' },
+      { id: 'client', title: '客户端连接' },
+      { id: 'server', title: '服务端暴露' },
     ],
   })
   .superRefine((value, issueCtx) => {

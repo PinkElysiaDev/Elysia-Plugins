@@ -27,7 +27,7 @@
     "manifestVersion": 1,
     "kind": "adapter",
     "displayName": "OneBot 协议适配器",
-    "description": "OneBot v11 协议适配器（支持正向 WS、反向 WS 与 HTTP 三模接入）",
+    "description": "接入 OneBot v11 协议（如 QQ 机器人），支持正向 WS、反向 WS 与 HTTP 三种连接方式",
     "category": "adapter",
     "minEngineVersion": ">=0.1.0",
     "services": {
