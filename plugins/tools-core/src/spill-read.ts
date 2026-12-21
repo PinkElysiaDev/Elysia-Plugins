@@ -25,6 +25,7 @@ const MAX_SPILL_PATH_LENGTH = 128
 const MAX_SPILL_ID_LENGTH = 64
 const OUTPUT_JSON_INDENT_SPACES = 2
 const SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/i
+const SHA256_HEX_ERROR_MESSAGE = '需要 64 位十六进制 SHA-256 校验值'
 const ABORT_ERROR_NAME = 'AbortError'
 const ABORT_ERROR_CODE = 'ABORT_ERR'
 
@@ -78,7 +79,7 @@ export const SpillReadInputSchema = z.object({
   expectedSha256: z
     .string()
     .trim()
-    .regex(SHA256_HEX_PATTERN, 'Expected a 64-character hexadecimal SHA-256 digest')
+    .regex(SHA256_HEX_PATTERN, SHA256_HEX_ERROR_MESSAGE)
     .optional()
     .describe('预期的文件校验值（可选，用于读取前核对内容完整性）'),
 })

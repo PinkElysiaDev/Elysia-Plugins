@@ -74,6 +74,7 @@ export const TOOLS_CORE_PACKAGE_NAME = '@elysia-ai/plugin-tools-core' as const
 export const TOOLS_CORE_PLUGIN_NAME = 'tools-core' as const
 
 const MIN_CONFIG_STRING_LENGTH = 1
+const INVALID_TIMEZONE_ERROR_MESSAGE = '无效的时区名称（例如 Asia/Shanghai）'
 const DIRECT_CONVERSATION_KEY_PREFIX = 'dm:'
 const PERMISSIONS_SERVICE_KEY = 'permissions' as const
 const TOOLS_CORE_PERMISSIONS_ADDON_NAME = 'tools-core:permissions' as const
@@ -167,7 +168,7 @@ export const ToolsCoreConfigSchema = z
       .trim()
       .min(MIN_CONFIG_STRING_LENGTH)
       .max(MAX_TIMEZONE_LENGTH)
-      .refine(isValidTimeZone, 'Invalid IANA time zone identifier')
+      .refine(isValidTimeZone, INVALID_TIMEZONE_ERROR_MESSAGE)
       .optional()
       .meta({
         title: '默认时区 (IANA)',

@@ -126,10 +126,13 @@ export const DEFAULT_GPT_SOVITS_LANG = 'zh'
 /** Default Microsoft Edge neural voice identifier. */
 export const DEFAULT_EDGE_TTS_VOICE = 'zh-CN-XiaoxiaoNeural'
 
+const DEFAULT_VOICE_NAME = 'default'
 const MAX_CHANNEL_ID_LENGTH = 64
 const MAX_CHANNEL_NAME_LENGTH = 120
 const MAX_ENDPOINT_LENGTH = 2_048
 const CHANNEL_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/
+const CHANNEL_ID_ERROR_MESSAGE =
+  '通道标识须以字母或数字开头，且只能包含字母、数字、点、下划线或短横线'
 
 const HTTP_STATUS_BAD_REQUEST = 400
 const HTTP_STATUS_FORBIDDEN = 403
@@ -407,16 +410,21 @@ export type TtsPluginConfigInput = z.input<typeof TtsPluginConfig>
  * Zod v4 schema for `openai-speech` channel `config_json`.
  */
 export const OpenAiSpeechChannelConfigSchema = z.object({
-  model: z.string().min(1).default(DEFAULT_OPENAI_SPEECH_MODEL),
-  voice: z.string().min(1).default(DEFAULT_OPENAI_SPEECH_VOICE),
+  model: z.string().min(1).default(DEFAULT_OPENAI_SPEECH_MODEL).meta({ title: '语音模型' }),
+  voice: z.string().min(1).default(DEFAULT_OPENAI_SPEECH_VOICE).meta({ title: '音色名称' }),
   apiKey: z.string().optional().meta({
     title: 'API 密钥',
     secret: true,
     secretKeyHint: 'tts_openai_api_key',
   }),
-  speed: z.number().min(MIN_SPEECH_SPEED).max(MAX_SPEECH_SPEED).default(DEFAULT_SPEECH_SPEED),
-  instructions: z.string().optional(),
-  headers: z.record(z.string(), z.string()).default({}),
+  speed: z
+    .number()
+    .min(MIN_SPEECH_SPEED)
+    .max(MAX_SPEECH_SPEED)
+    .default(DEFAULT_SPEECH_SPEED)
+    .meta({ title: '语速倍率' }),
+  instructions: z.string().optional().meta({ title: '合成风格指令' }),
+  headers: z.record(z.string(), z.string()).default({}).meta({ title: '自定义请求头' }),
 })
 
 /** Validated configuration object for `openai-speech` channels. */
@@ -426,9 +434,9 @@ export type OpenAiSpeechChannelConfig = z.infer<typeof OpenAiSpeechChannelConfig
  * Zod v4 schema for an emotion-specific reference audio preset in `gpt-sovits`.
  */
 export const GptSovitsEmotionPresetSchema = z.object({
-  refAudioPath: z.string().min(1),
-  promptText: z.string().default(''),
-  promptLang: z.string().min(1).optional(),
+  refAudioPath: z.string().min(1).meta({ title: '参考音频路径' }),
+  promptText: z.string().default('').meta({ title: '参考音频文本' }),
+  promptLang: z.string().min(1).optional().meta({ title: '参考音频语言' }),
 })
 
 /** Validated emotion preset entry for `gpt-sovits`. */
@@ -438,20 +446,28 @@ export type GptSovitsEmotionPreset = z.infer<typeof GptSovitsEmotionPresetSchema
  * Zod v4 schema for `gpt-sovits` channel `config_json`.
  */
 export const GptSovitsChannelConfigSchema = z.object({
-  voice: z.string().min(1).default('default'),
-  textLang: z.string().min(1).default(DEFAULT_GPT_SOVITS_LANG),
-  refAudioPath: z.string().default(''),
-  promptText: z.string().default(''),
-  promptLang: z.string().min(1).default(DEFAULT_GPT_SOVITS_LANG),
-  speedFactor: z.number().min(MIN_SPEECH_SPEED).max(MAX_SPEECH_SPEED).default(DEFAULT_SPEECH_SPEED),
-  emotionPresets: z.record(z.string(), GptSovitsEmotionPresetSchema).default({}),
+  voice: z.string().min(1).default(DEFAULT_VOICE_NAME).meta({ title: '音色名称' }),
+  textLang: z.string().min(1).default(DEFAULT_GPT_SOVITS_LANG).meta({ title: '目标文本语言' }),
+  refAudioPath: z.string().default('').meta({ title: '参考音频路径' }),
+  promptText: z.string().default('').meta({ title: '参考音频文本' }),
+  promptLang: z.string().min(1).default(DEFAULT_GPT_SOVITS_LANG).meta({ title: '参考音频语言' }),
+  speedFactor: z
+    .number()
+    .min(MIN_SPEECH_SPEED)
+    .max(MAX_SPEECH_SPEED)
+    .default(DEFAULT_SPEECH_SPEED)
+    .meta({ title: '语速倍率' }),
+  emotionPresets: z
+    .record(z.string(), GptSovitsEmotionPresetSchema)
+    .default({})
+    .meta({ title: '情绪参考预设' }),
   apiKey: z.string().optional().meta({
     title: 'API 密钥',
     secret: true,
     secretKeyHint: 'tts_gptsovits_api_key',
   }),
-  headers: z.record(z.string(), z.string()).default({}),
-  extraParams: z.record(z.string(), z.unknown()).default({}),
+  headers: z.record(z.string(), z.string()).default({}).meta({ title: '自定义请求头' }),
+  extraParams: z.record(z.string(), z.unknown()).default({}).meta({ title: '附加请求参数' }),
 })
 
 /** Validated configuration object for `gpt-sovits` channels. */
@@ -463,9 +479,10 @@ export type GptSovitsChannelConfig = z.infer<typeof GptSovitsChannelConfigSchema
 export const HttpTemplateChannelConfigSchema = z.object({
   method: z
     .enum([HttpTemplateMethod.GET, HttpTemplateMethod.POST, HttpTemplateMethod.PUT])
-    .default(HttpTemplateMethod.POST),
-  voice: z.string().min(1).default('default'),
-  headers: z.record(z.string(), z.string()).default({}),
+    .default(HttpTemplateMethod.POST)
+    .meta({ title: '请求方法' }),
+  voice: z.string().min(1).default(DEFAULT_VOICE_NAME).meta({ title: '音色名称' }),
+  headers: z.record(z.string(), z.string()).default({}).meta({ title: '自定义请求头' }),
   bodyType: z
     .enum([
       HttpTemplateBodyType.JSON,
@@ -473,17 +490,27 @@ export const HttpTemplateChannelConfigSchema = z.object({
       HttpTemplateBodyType.TEXT,
       HttpTemplateBodyType.NONE,
     ])
-    .default(HttpTemplateBodyType.JSON),
-  bodyTemplate: z.union([z.string(), z.record(z.string(), z.unknown())]).optional(),
+    .default(HttpTemplateBodyType.JSON)
+    .meta({ title: '请求体格式' }),
+  bodyTemplate: z
+    .union([z.string(), z.record(z.string(), z.unknown())])
+    .optional()
+    .meta({ title: '请求体模板' }),
   responseMode: z
     .enum([
       HttpTemplateResponseMode.BINARY,
       HttpTemplateResponseMode.JSON_BASE64,
       HttpTemplateResponseMode.JSON_URL,
     ])
-    .default(HttpTemplateResponseMode.BINARY),
-  responseAudioPath: z.string().min(1).optional(),
-  speed: z.number().min(MIN_SPEECH_SPEED).max(MAX_SPEECH_SPEED).default(DEFAULT_SPEECH_SPEED),
+    .default(HttpTemplateResponseMode.BINARY)
+    .meta({ title: '响应解析模式' }),
+  responseAudioPath: z.string().min(1).optional().meta({ title: '响应音频字段路径' }),
+  speed: z
+    .number()
+    .min(MIN_SPEECH_SPEED)
+    .max(MAX_SPEECH_SPEED)
+    .default(DEFAULT_SPEECH_SPEED)
+    .meta({ title: '语速倍率' }),
 })
 
 /** Validated configuration object for `http-template` channels. */
@@ -493,13 +520,13 @@ export type HttpTemplateChannelConfig = z.infer<typeof HttpTemplateChannelConfig
  * Zod v4 schema for `edge-tts` channel `config_json`.
  */
 export const EdgeTtsChannelConfigSchema = z.object({
-  voice: z.string().min(1).default(DEFAULT_EDGE_TTS_VOICE),
-  rate: z.string().optional(),
-  pitch: z.string().optional(),
-  volume: z.string().optional(),
-  outputFormat: z.string().min(1).optional(),
+  voice: z.string().min(1).default(DEFAULT_EDGE_TTS_VOICE).meta({ title: '音色名称' }),
+  rate: z.string().optional().meta({ title: '语速调整' }),
+  pitch: z.string().optional().meta({ title: '音调调整' }),
+  volume: z.string().optional().meta({ title: '音量调整' }),
+  outputFormat: z.string().min(1).optional().meta({ title: '输出音频格式' }),
   /** Whether to attach `Sec-MS-GEC` & `Sec-MS-GEC-Version` query params (defaults to `true` on Microsoft Edge endpoints). */
-  shouldAttachSecMsGec: z.boolean().optional(),
+  shouldAttachSecMsGec: z.boolean().optional().meta({ title: '附加安全校验参数 (Sec-MS-GEC)' }),
 })
 
 /** Validated configuration object for `edge-tts` channels. */
@@ -529,7 +556,12 @@ export const TtsAudioFormatSchema = z.enum([
  */
 export const TtsChannelCreateInputSchema = z
   .object({
-    id: z.string().trim().min(1).max(MAX_CHANNEL_ID_LENGTH).regex(CHANNEL_ID_PATTERN),
+    id: z
+      .string()
+      .trim()
+      .min(1)
+      .max(MAX_CHANNEL_ID_LENGTH)
+      .regex(CHANNEL_ID_PATTERN, CHANNEL_ID_ERROR_MESSAGE),
     name: z.string().trim().min(1).max(MAX_CHANNEL_NAME_LENGTH),
     kind: TtsChannelKindSchema,
     endpoint: z.string().trim().max(MAX_ENDPOINT_LENGTH).default(''),
