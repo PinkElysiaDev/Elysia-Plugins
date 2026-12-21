@@ -16,6 +16,7 @@ Official general-purpose capabilities, IM platform adapters, and zero-code start
 - `@elysia-ai/plugin-adapter-discord` (`plugins/adapter-discord`) — Discord Gateway v10 & REST
 - `@elysia-ai/plugin-adapter-lark` (`plugins/adapter-lark`) — Feishu / Lark Open Platform
 - `@elysia-ai/plugin-adapter-satori` (`plugins/adapter-satori`) — Satori v1 adapter & cross-process federation server/client
+- `@elysia-ai/plugin-adapter-qq` (`plugins/adapter-qq`) — Official QQ Open Platform (Group, C2C, Guild & DMS, WebSocket & Ed25519 Webhook)
 
 ### Starter & LLM Connectivity
 - `@elysia-ai/starter` (`apps/starter`) — Minimal zero-code bot starter workspace using `schemaVersion: 2` all-plugin config (points to the unified protocol-centric `@elysia-ai/plugin-llm` hosted in `../Elysia-AI/plugins/plugin-llm`)

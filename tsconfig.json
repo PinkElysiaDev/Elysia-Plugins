@@ -13,6 +13,7 @@
     { "path": "./plugins/adapter-telegram" },
     { "path": "./plugins/adapter-discord" },
     { "path": "./plugins/adapter-lark" },
-    { "path": "./plugins/adapter-satori" }
+    { "path": "./plugins/adapter-satori" },
+    { "path": "./plugins/adapter-qq" }
   ]
 }

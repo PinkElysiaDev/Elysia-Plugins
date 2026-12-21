@@ -127,6 +127,7 @@ export const PACKAGE_LOCATIONS = new Map([
     '@elysia-ai/plugin-adapter-satori',
     { repo: PLUGINS_REPO_DIR, relDir: 'plugins/adapter-satori' },
   ],
+  ['@elysia-ai/plugin-adapter-qq', { repo: PLUGINS_REPO_DIR, relDir: 'plugins/adapter-qq' }],
   ['@elysia-ai/starter', { repo: PLUGINS_REPO_DIR, relDir: 'apps/starter' }],
   // Official VTuber Suite (Elysia-Vtuber)
   ['@elysia-ai/plugin-audio', { repo: VTUBER_REPO_DIR, relDir: 'plugins/plugin-audio' }],

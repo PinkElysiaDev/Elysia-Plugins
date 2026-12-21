@@ -1,6 +1,6 @@
 # Elysia-Plugins 文档总览
 
-**`Elysia-Plugins`** 是 [Elysia-AI](../../Elysia-AI/README.md) 官方维护的通用能力插件、IM 平台适配器与零代码起步模板仓（共 **9 个官方插件 + 1 个 `apps/starter` 模板工程**），严格遵循 Elysia-AI L6 零侵入契约与三仓协作规范。LLM 协议接入统一归口核心仓 `@elysia-ai/plugin-llm`（位于 `Elysia-AI/plugins/plugin-llm/`）。
+**`Elysia-Plugins`** 是 [Elysia-AI](../../Elysia-AI/README.md) 官方维护的通用能力插件、IM 平台适配器与零代码起步模板仓（共 **10 个官方插件 + 1 个 `apps/starter` 模板工程**），严格遵循 Elysia-AI L6 零侵入契约与三仓协作规范。LLM 协议接入统一归口核心仓 `@elysia-ai/plugin-llm`（位于 `Elysia-AI/plugins/plugin-llm/`）。
 
 ---
 
@@ -9,7 +9,7 @@
 | 仓库 | 定位 | 包含内容 | 数据库表归属 |
 |---|---|---|---|
 | `Elysia-AI` | L0–L5 核心底座 + 协议基础层 + 内置插件（22 个包） | `kernel`、`database`、`protocol`、`runtime`、`agent`、`bot-agent`、`webui`、`webui-client`、`maheshvara`、`protocol-{openai,responses,anthropic,gemini,custom}`、5 系统插件、`plugin-llm`、`cli`、`_test-utils` | **12 张核心表**（含 `identity_rebind_failures`） |
-| **`Elysia-Plugins`**（本仓） | **通用 Bot/Agent 能力 + 平台适配器** | 4 个通用能力插件 + 5 个 IM 适配器 + `apps/starter`（LLM 协议接入已收敛至 `Elysia-AI` 的 `@elysia-ai/plugin-llm`） | **3 张插件表**（`memory__entries`、`memory__extraction_cursors`、`tts__channels`） |
+| **`Elysia-Plugins`**（本仓） | **通用 Bot/Agent 能力 + 平台适配器** | 4 个通用能力插件 + 6 个 IM 适配器 + `apps/starter`（LLM 协议接入已收敛至 `Elysia-AI` 的 `@elysia-ai/plugin-llm`） | **3 张插件表**（`memory__entries`、`memory__extraction_cursors`、`tts__channels`） |
 | `Elysia-Vtuber` | B 站直播与 VTuber 套件（5 插件 + C++20 音频执行器） | `adapter-bililive`、`plugin-audio`、`plugin-live2d`、`plugin-jukebox`、`plugin-live-studio`、`native/audio-executor` | **10 张插件表**（`bililive__*`、`jukebox__*`、`live_studio__*`） |
 
 ---
@@ -25,7 +25,7 @@
 | `@elysia-ai/plugin-tts` | `plugins/plugin-tts/` | `ctx.tts` | `['db']` | `audio`、`config`、`runtime`、`permissions`、`commands`、`agent`、`webui` | `tts__channels` | [65-plugin-tts.md](./65-plugin-tts.md) |
 | `@elysia-ai/plugin-tools-core` | `plugins/tools-core/` | —（注册核心工具） | `['agent']` | `permissions`、`memory`（延迟挂载） | 0 张表 | 见 Core 仓 `Elysia-AI/docs/40-modules/agent/433-tools-security-and-sandbox.md` |
 
-### 2.2 IM 平台适配器（5 个）
+### 2.2 IM 平台适配器（6 个）
 
 | npm 包名 | 目录 | 协议/连接模式 | 设计与协议规范 |
 |---|---|---|---|
@@ -34,6 +34,7 @@
 | `@elysia-ai/plugin-adapter-discord` | `plugins/adapter-discord/` | Discord Gateway v10 + REST（心跳僵尸检测 + 流式编辑） | `Elysia-AI/docs/40-modules/protocol/413-onebot-and-adapters.md` |
 | `@elysia-ai/plugin-adapter-lark` | `plugins/adapter-lark/` | 飞书 / Lark 开放平台（WS 长连接 / Webhook + 交互卡片；顶层 `cardAckWaitMs` 统一控制卡片回调等待窗） | `Elysia-AI/docs/40-modules/protocol/413-onebot-and-adapters.md` |
 | `@elysia-ai/plugin-adapter-satori` | `plugins/adapter-satori/` | Satori v1 适配器 + 跨进程双向联邦服务端/客户端 | `Elysia-AI/docs/40-modules/protocol/413-onebot-and-adapters.md` |
+| `@elysia-ai/plugin-adapter-qq` | `plugins/adapter-qq/` | QQ 开放平台官方机器人（群聊 / 单聊 / 频道 / 私信，WebSocket / Ed25519 Webhook + COS 分片上传 + 原生 Markdown 与按钮） | `Elysia-AI/docs/40-modules/protocol/413-onebot-and-adapters.md` |
 
 ### 2.3 起步模板（1 个）
 
@@ -43,7 +44,7 @@
 
 ### 2.4 统一配置、密钥与命名约定
 
-- **严格 Schema 与统一密钥引用**：全仓 5 个 IM 适配器（`adapter-discord`、`adapter-lark`、`adapter-telegram`、`adapter-onebot`、`adapter-satori`）的所有配置 Schema 均启用 `.strict()` 拒绝未知键；已移除冗余 `*SecretKey` / `*SecretName` 派生字段，所有敏感凭据字段统一标注 `.meta({ secret: true })` 并使用 `${secret:...}` / `${env:...}` 占位符解析（支持 `ctx.config.getSecret()` 动态读取与自动脱敏）。
+- **严格 Schema 与统一密钥引用**：全仓 6 个 IM 适配器（`adapter-discord`、`adapter-lark`、`adapter-telegram`、`adapter-onebot`、`adapter-satori`、`adapter-qq`）的所有配置 Schema 均启用 `.strict()` 拒绝未知键；已移除冗余 `*SecretKey` / `*SecretName` 派生字段，所有敏感凭据字段统一标注 `.meta({ secret: true })` 并使用 `${secret:...}` / `${env:...}` 占位符解析（支持 `ctx.config.getSecret()` 动态读取与自动脱敏）。
 - **`adapter-lark` 卡片回调配置提升**：`cardAckWaitMs`（默认 `150ms`，上限 `2500ms`）统一提升至顶层 `LarkConfigSchema`，同时作用于 WS 长连接与 Webhook 模式的交互卡片回调（不再隶属 `webhook` 子对象）。
 - **LLM 协议接入迁移**：原独立厂商插件 `@elysia-ai/plugin-llm-openai` 与 `@elysia-ai/plugin-llm-anthropic` 已退役，统一由核心仓 `Elysia-AI/plugins/plugin-llm/` 下的 `@elysia-ai/plugin-llm` 提供多协议模型源接入能力。
 - **`tools-core` 键名收敛**：时区键统一为 `defaultTimezone`（取代 `defaultTimeZone`）；各工具子对象（`webFetch`、`memory`、`spillRead`、`exec`）开关统一为 `enabled`（取代 `isEnabled`）；已移除未使用的 `memory.defaultMaxItems` / `memory.defaultMaxTokens`（召回预算统一归口 `@elysia-ai/plugin-memory` 的 `recall` 配置）。

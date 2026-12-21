@@ -45,6 +45,7 @@
     "@elysia-ai/plugin-adapter-discord": "workspace:*",
     "@elysia-ai/plugin-adapter-lark": "workspace:*",
     "@elysia-ai/plugin-adapter-onebot": "workspace:*",
+    "@elysia-ai/plugin-adapter-qq": "workspace:*",
     "@elysia-ai/plugin-adapter-satori": "workspace:*",
     "@elysia-ai/plugin-adapter-telegram": "workspace:*",
     "@elysia-ai/plugin-mcp": "workspace:*",
