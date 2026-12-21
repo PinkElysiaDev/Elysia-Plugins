@@ -32,6 +32,9 @@ const MIN_HEARTBEAT_INTERVAL_MS = 1_000
 const MAX_PLATFORM_PREFIX_LENGTH = 32
 const MIN_TOKEN_LENGTH = 16
 const ALLOWED_ENDPOINT_PROTOCOLS: ReadonlySet<string> = new Set(['http:', 'https:', 'ws:', 'wss:'])
+const SERVER_TOKEN_REQUIRED_ERROR = 'Satori 服务端模式需要填写访问令牌'
+const CLIENT_ENDPOINT_REQUIRED_ERROR = 'Satori 客户端模式需要填写 http(s):// 或 ws(s):// 连接地址'
+const CLIENT_TOKEN_REQUIRED_ERROR = 'Satori 客户端模式需要填写访问令牌'
 
 /**
  * Supported operating modes for `@elysia-ai/plugin-adapter-satori` (`as const` union).
@@ -52,10 +55,16 @@ export type SatoriAdapterMode = (typeof SatoriAdapterMode)[keyof typeof SatoriAd
  */
 export const SatoriAdapterServerConfigSchema = z
   .object({
-    host: z.string().min(1).default(DEFAULT_SATORI_HOST),
-    port: z.number().int().min(MIN_PORT).max(MAX_PORT).default(DEFAULT_SATORI_PORT),
-    basePath: z.string().default(DEFAULT_SATORI_BASE_PATH),
-    mountOnWebui: z.boolean().default(false),
+    host: z.string().min(1).default(DEFAULT_SATORI_HOST).meta({ title: '监听地址' }),
+    port: z
+      .number()
+      .int()
+      .min(MIN_PORT)
+      .max(MAX_PORT)
+      .default(DEFAULT_SATORI_PORT)
+      .meta({ title: '监听端口' }),
+    basePath: z.string().default(DEFAULT_SATORI_BASE_PATH).meta({ title: '基础路径' }),
+    mountOnWebui: z.boolean().default(false).meta({ title: '复用 WebUI 端口挂载' }),
     token: z.string().trim().min(MIN_TOKEN_LENGTH).optional().meta({
       title: '服务端鉴权令牌',
       secret: true,
@@ -66,22 +75,40 @@ export const SatoriAdapterServerConfigSchema = z
       .int()
       .min(MIN_REPLAY_WINDOW_MS)
       .max(MAX_REPLAY_WINDOW_MS)
-      .default(DEFAULT_SATORI_REPLAY_WINDOW_MS),
+      .default(DEFAULT_SATORI_REPLAY_WINDOW_MS)
+      .meta({ title: '事件回放窗口', unit: 'ms' }),
     maxBufferedEvents: z
       .number()
       .int()
       .min(MIN_BUFFERED_EVENTS)
       .max(MAX_BUFFERED_EVENTS)
-      .default(DEFAULT_SATORI_MAX_BUFFERED_EVENTS),
-    maxJsonBodyBytes: z.number().int().min(MIN_BYTES).default(DEFAULT_SATORI_MAX_JSON_BODY_BYTES),
+      .default(DEFAULT_SATORI_MAX_BUFFERED_EVENTS)
+      .meta({ title: '最大缓冲事件数' }),
+    maxJsonBodyBytes: z
+      .number()
+      .int()
+      .min(MIN_BYTES)
+      .default(DEFAULT_SATORI_MAX_JSON_BODY_BYTES)
+      .meta({ title: 'JSON 请求体上限', unit: 'bytes' }),
     maxMultipartBodyBytes: z
       .number()
       .int()
       .min(MIN_BYTES)
-      .default(DEFAULT_SATORI_MAX_MULTIPART_BODY_BYTES),
-    proxyUrlAllowlist: z.array(z.url()).default([]),
-    maxProxyBytes: z.number().int().min(MIN_BYTES).default(DEFAULT_SATORI_MAX_PROXY_BYTES),
-    proxyTimeoutMs: z.number().int().min(MIN_TIMEOUT_MS).default(DEFAULT_SATORI_PROXY_TIMEOUT_MS),
+      .default(DEFAULT_SATORI_MAX_MULTIPART_BODY_BYTES)
+      .meta({ title: '文件上传请求体上限', unit: 'bytes' }),
+    proxyUrlAllowlist: z.array(z.url()).default([]).meta({ title: '媒体代理允许的 URL 白名单' }),
+    maxProxyBytes: z
+      .number()
+      .int()
+      .min(MIN_BYTES)
+      .default(DEFAULT_SATORI_MAX_PROXY_BYTES)
+      .meta({ title: '媒体代理大小上限', unit: 'bytes' }),
+    proxyTimeoutMs: z
+      .number()
+      .int()
+      .min(MIN_TIMEOUT_MS)
+      .default(DEFAULT_SATORI_PROXY_TIMEOUT_MS)
+      .meta({ title: '媒体代理超时', unit: 'ms' }),
   })
   .strict()
 
@@ -101,22 +128,30 @@ export const SatoriAdapterClientConfigSchema = z
       secret: true,
       secretKeyHint: 'satori_client_token',
     }),
-    platformPrefix: z.string().min(1).max(MAX_PLATFORM_PREFIX_LENGTH).optional(),
+    platformPrefix: z
+      .string()
+      .min(1)
+      .max(MAX_PLATFORM_PREFIX_LENGTH)
+      .optional()
+      .meta({ title: '平台标识前缀' }),
     heartbeatIntervalMs: z
       .number()
       .int()
       .min(MIN_HEARTBEAT_INTERVAL_MS)
-      .default(DEFAULT_SATORI_HEARTBEAT_INTERVAL_MS),
+      .default(DEFAULT_SATORI_HEARTBEAT_INTERVAL_MS)
+      .meta({ title: '心跳发送间隔', unit: 'ms' }),
     heartbeatTimeoutMs: z
       .number()
       .int()
       .min(MIN_TIMEOUT_MS)
-      .default(DEFAULT_SATORI_HEARTBEAT_TIMEOUT_MS),
+      .default(DEFAULT_SATORI_HEARTBEAT_TIMEOUT_MS)
+      .meta({ title: '心跳响应超时', unit: 'ms' }),
     requestTimeoutMs: z
       .number()
       .int()
       .min(MIN_TIMEOUT_MS)
-      .default(DEFAULT_SATORI_REQUEST_TIMEOUT_MS),
+      .default(DEFAULT_SATORI_REQUEST_TIMEOUT_MS)
+      .meta({ title: '接口请求超时', unit: 'ms' }),
   })
   .strict()
 
@@ -175,31 +210,31 @@ export const SatoriAdapterConfigSchema = z
     ],
   })
   .superRefine((value, issueCtx) => {
-    const needsServer =
+    const isServerEnabled =
       value.mode === SatoriAdapterMode.SERVER || value.mode === SatoriAdapterMode.BOTH
-    const needsClient =
+    const isClientEnabled =
       value.mode === SatoriAdapterMode.CLIENT || value.mode === SatoriAdapterMode.BOTH
 
-    if (needsServer && value.server.token === undefined) {
+    if (isServerEnabled && value.server.token === undefined) {
       issueCtx.addIssue({
         code: 'custom',
         path: ['server', 'token'],
-        message: 'Satori server mode requires a non-empty server.token',
+        message: SERVER_TOKEN_REQUIRED_ERROR,
       })
     }
-    if (!needsClient) return
+    if (!isClientEnabled) return
     if (value.client.endpoint === undefined || !hasAllowedEndpointScheme(value.client.endpoint)) {
       issueCtx.addIssue({
         code: 'custom',
         path: ['client', 'endpoint'],
-        message: 'Satori client mode requires an http(s):// or ws(s):// client.endpoint URL',
+        message: CLIENT_ENDPOINT_REQUIRED_ERROR,
       })
     }
     if (value.client.token === undefined) {
       issueCtx.addIssue({
         code: 'custom',
         path: ['client', 'token'],
-        message: 'Satori client mode requires a non-empty client.token',
+        message: CLIENT_TOKEN_REQUIRED_ERROR,
       })
     }
   })

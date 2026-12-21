@@ -77,6 +77,14 @@ const ONEBOT_SAFE_CHUNK_LENGTH = 1_500
 const LOOPBACK_BIND_HOSTS: ReadonlySet<string> = new Set(['127.0.0.1', 'localhost', '::1', '[::1]'])
 const FORWARD_WS_PROTOCOLS: readonly string[] = ['ws:', 'wss:']
 const HTTP_ENDPOINT_PROTOCOLS: readonly string[] = ['http:', 'https:']
+const INSECURE_LOCAL_NON_LOOPBACK_ERROR =
+  '仅当监听地址为本机回环地址（127.0.0.1、::1 或 localhost）时才允许开启本机免密模式'
+const WS_REVERSE_AUTH_REQUIRED_ERROR =
+  '反向 WebSocket 模式需要配置访问令牌（Access Token），或在本机回环监听地址下开启本机免密模式'
+const HTTP_AUTH_REQUIRED_ERROR =
+  'HTTP 模式需要配置 Webhook 密钥或访问令牌，或在本机回环监听地址下开启本机免密模式'
+const FORWARD_WS_ENDPOINT_REQUIRED_ERROR = '正向 WebSocket 模式需要填写 ws:// 或 wss:// 连接地址'
+const HTTP_ENDPOINT_REQUIRED_ERROR = 'HTTP 模式需要填写 http:// 或 https:// 连接地址'
 
 /**
  * Supported OneBot 11 transport connection modes (`as const` replacing TS `enum`).
@@ -133,10 +141,16 @@ export const ONEBOT_CAPABILITIES: BotCapabilities = Object.freeze({
  */
 export const OneBotListenConfigSchema = z
   .object({
-    host: z.string().min(1).default(DEFAULT_LISTEN_HOST),
-    port: z.number().int().min(MIN_PORT).max(MAX_PORT).default(DEFAULT_LISTEN_PORT),
-    path: z.string().min(1).default(DEFAULT_WS_REVERSE_PATH),
-    mountOnWebui: z.boolean().default(false),
+    host: z.string().min(1).default(DEFAULT_LISTEN_HOST).meta({ title: '监听地址' }),
+    port: z
+      .number()
+      .int()
+      .min(MIN_PORT)
+      .max(MAX_PORT)
+      .default(DEFAULT_LISTEN_PORT)
+      .meta({ title: '监听端口' }),
+    path: z.string().min(1).default(DEFAULT_WS_REVERSE_PATH).meta({ title: '监听路径' }),
+    mountOnWebui: z.boolean().default(false).meta({ title: '复用 WebUI 端口挂载' }),
   })
   .strict()
 
@@ -145,24 +159,38 @@ export const OneBotListenConfigSchema = z
  */
 export const OneBotRateLimitConfigSchema = z
   .object({
-    ratePerSec: z.number().positive().max(MAX_RATE_PER_SEC).default(DEFAULT_RATE_PER_SEC),
-    burst: z.number().int().min(1).max(MAX_BURST).default(DEFAULT_BURST),
+    ratePerSec: z
+      .number()
+      .positive()
+      .max(MAX_RATE_PER_SEC)
+      .default(DEFAULT_RATE_PER_SEC)
+      .meta({ title: '每秒发送速率上限' }),
+    burst: z
+      .number()
+      .int()
+      .min(1)
+      .max(MAX_BURST)
+      .default(DEFAULT_BURST)
+      .meta({ title: '突发消息容量' }),
     maxQueuePerGuild: z
       .number()
       .int()
       .min(1)
       .max(MAX_QUEUE_LIMIT)
-      .default(DEFAULT_MAX_QUEUE_PER_GUILD),
+      .default(DEFAULT_MAX_QUEUE_PER_GUILD)
+      .meta({ title: '单群最大排队数' }),
     riskBackoffBaseMs: z
       .number()
       .int()
       .min(MIN_RISK_BACKOFF_MS)
-      .default(DEFAULT_RISK_BACKOFF_BASE_MS),
+      .default(DEFAULT_RISK_BACKOFF_BASE_MS)
+      .meta({ title: '风控初始退避时长', unit: 'ms' }),
     riskBackoffMaxMs: z
       .number()
       .int()
       .min(MIN_RISK_BACKOFF_MS)
-      .default(DEFAULT_RISK_BACKOFF_MAX_MS),
+      .default(DEFAULT_RISK_BACKOFF_MAX_MS)
+      .meta({ title: '风控最大退避时长', unit: 'ms' }),
   })
   .strict()
 
@@ -173,9 +201,15 @@ export const OneBotCardSecurityConfigSchema = z
   .object({
     mode: z
       .enum([CardSecurityMode.REDACT_SUMMARY, CardSecurityMode.DROP])
-      .default(CardSecurityMode.REDACT_SUMMARY),
-    allowRawCards: z.boolean().default(false),
-    maxCardBytes: z.number().int().min(MIN_CARD_BYTES).default(DEFAULT_MAX_CARD_BYTES),
+      .default(CardSecurityMode.REDACT_SUMMARY)
+      .meta({ title: '卡片处理策略' }),
+    allowRawCards: z.boolean().default(false).meta({ title: '允许保留原始卡片内容' }),
+    maxCardBytes: z
+      .number()
+      .int()
+      .min(MIN_CARD_BYTES)
+      .default(DEFAULT_MAX_CARD_BYTES)
+      .meta({ title: '单卡片最大字节数', unit: 'bytes' }),
   })
   .strict()
 
@@ -186,20 +220,36 @@ export const OneBotMediaCacheConfigSchema = z
   .object({
     policy: z
       .enum([MediaCachePolicy.OFF, MediaCachePolicy.ON_DEMAND, MediaCachePolicy.EAGER_SMALL])
-      .default(MediaCachePolicy.ON_DEMAND),
-    maxBytes: z.number().int().min(MIN_MEDIA_BYTES).default(DEFAULT_MEDIA_MAX_BYTES),
-    ttlMs: z.number().int().min(MIN_MEDIA_TTL_MS).default(DEFAULT_MEDIA_TTL_MS),
+      .default(MediaCachePolicy.ON_DEMAND)
+      .meta({ title: '媒体缓存策略' }),
+    maxBytes: z
+      .number()
+      .int()
+      .min(MIN_MEDIA_BYTES)
+      .default(DEFAULT_MEDIA_MAX_BYTES)
+      .meta({ title: '缓存最大字节数', unit: 'bytes' }),
+    ttlMs: z
+      .number()
+      .int()
+      .min(MIN_MEDIA_TTL_MS)
+      .default(DEFAULT_MEDIA_TTL_MS)
+      .meta({ title: '缓存有效期', unit: 'ms' }),
     eagerThresholdBytes: z
       .number()
       .int()
       .min(MIN_MEDIA_BYTES)
-      .default(DEFAULT_EAGER_MEDIA_THRESHOLD_BYTES),
+      .default(DEFAULT_EAGER_MEDIA_THRESHOLD_BYTES)
+      .meta({ title: '小文件预缓存阈值', unit: 'bytes' }),
     fetchTimeoutMs: z
       .number()
       .int()
       .min(MIN_FETCH_TIMEOUT_MS)
-      .default(DEFAULT_MEDIA_FETCH_TIMEOUT_MS),
-    allowedHosts: z.array(z.string().min(1)).default([...DEFAULT_ALLOWED_MEDIA_HOSTS]),
+      .default(DEFAULT_MEDIA_FETCH_TIMEOUT_MS)
+      .meta({ title: '媒体下载超时', unit: 'ms' }),
+    allowedHosts: z
+      .array(z.string().min(1))
+      .default([...DEFAULT_ALLOWED_MEDIA_HOSTS])
+      .meta({ title: '允许下载的 CDN 域名列表' }),
   })
   .strict()
 
@@ -242,8 +292,7 @@ function validateOneBotInboundSecurity(
     issueCtx.addIssue({
       code: 'custom',
       path: ['allowInsecureLocalOnly'],
-      message:
-        'allowInsecureLocalOnly may only be enabled when listen.host is a loopback address (127.0.0.1, ::1, or localhost)',
+      message: INSECURE_LOCAL_NON_LOOPBACK_ERROR,
     })
   }
   const isInsecureLocalAllowed = value.allowInsecureLocalOnly && isLoopbackHost
@@ -252,8 +301,7 @@ function validateOneBotInboundSecurity(
       issueCtx.addIssue({
         code: 'custom',
         path: ['accessToken'],
-        message:
-          'Reverse ws mode requires accessToken (or explicit allowInsecureLocalOnly: true on a loopback listen.host)',
+        message: WS_REVERSE_AUTH_REQUIRED_ERROR,
       })
     }
     return
@@ -267,8 +315,7 @@ function validateOneBotInboundSecurity(
     issueCtx.addIssue({
       code: 'custom',
       path: ['webhookSecret'],
-      message:
-        'HTTP mode requires webhookSecret or accessToken (or explicit allowInsecureLocalOnly: true on a loopback listen.host)',
+      message: HTTP_AUTH_REQUIRED_ERROR,
     })
   }
 }
@@ -305,7 +352,7 @@ export const OneBotConfigSchema = z
       visibleWhen: { field: 'mode', op: 'in', value: [OneBotMode.WS_REVERSE, OneBotMode.HTTP] },
     }),
     accessToken: z.string().min(1).optional().meta({
-      title: 'Access Token',
+      title: '访问令牌 (Access Token)',
       secret: true,
       secretKeyHint: 'onebot_access_token',
       group: 'connection',
@@ -387,7 +434,7 @@ export const OneBotConfigSchema = z
         issueCtx.addIssue({
           code: 'custom',
           path: ['endpoint'],
-          message: 'Forward ws mode requires a ws:// or wss:// endpoint URL',
+          message: FORWARD_WS_ENDPOINT_REQUIRED_ERROR,
         })
       }
       return
@@ -399,7 +446,7 @@ export const OneBotConfigSchema = z
       issueCtx.addIssue({
         code: 'custom',
         path: ['endpoint'],
-        message: 'HTTP mode requires an http:// or https:// endpoint URL',
+        message: HTTP_ENDPOINT_REQUIRED_ERROR,
       })
     }
   })

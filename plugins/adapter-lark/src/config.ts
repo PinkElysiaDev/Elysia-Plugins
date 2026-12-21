@@ -41,6 +41,15 @@ const BEARER_TOKEN_PATTERN = /\bBearer\s+[A-Za-z0-9._~+/-]+=*/gi
 const URL_USERINFO_PATTERN = /(https?:\/\/|wss?:\/\/)([^/\s@]+)@/gi
 const REDACTED_MARKER = '***'
 const CONFIG_SERVICE_KEY = 'config'
+const INSECURE_LOCAL_WEBUI_MOUNT_ERROR =
+  '复用 WebUI 端口挂载 Webhook 时不能开启本机免密模式，请配置加密密钥或校验令牌，或改为独立本机端口监听'
+const INSECURE_LOCAL_NON_LOOPBACK_ERROR =
+  '仅当 Webhook 监听地址为本机回环地址（127.0.0.1、::1 或 localhost）时才允许开启本机免密模式'
+const WEBHOOK_CREDENTIAL_REQUIRED_ERROR =
+  '飞书 Webhook 模式需要配置加密密钥（Encrypt Key）或校验令牌（Verification Token）'
+const API_BASE_URL_PROTOCOL_ERROR = '飞书接口地址必须使用 http:// 或 https:// 协议'
+const WS_ENDPOINT_PROTOCOL_ERROR = '飞书长连接地址必须使用 ws:// 或 wss:// 协议'
+const APP_SECRET_REQUIRED_ERROR = '请填写飞书应用密钥（App Secret）'
 
 /** Canonical platform identifier registered with `ctx.protocol`. */
 export const LARK_PLATFORM = 'lark' as const
@@ -150,16 +159,14 @@ function validateLarkWebhookSecurity(
     issueCtx.addIssue({
       code: 'custom',
       path: ['allowInsecureLocalOnly'],
-      message:
-        'allowInsecureLocalOnly cannot be enabled when webhook.mountOnWebui is true because WebUI controls the bind host; configure encryptKey/verificationToken or disable mountOnWebui on loopback',
+      message: INSECURE_LOCAL_WEBUI_MOUNT_ERROR,
     })
   }
   if (value.allowInsecureLocalOnly && !value.webhook.mountOnWebui && !isLoopbackHost) {
     issueCtx.addIssue({
       code: 'custom',
       path: ['allowInsecureLocalOnly'],
-      message:
-        'allowInsecureLocalOnly may only be enabled when webhook.host is a loopback address (127.0.0.1, ::1, or localhost)',
+      message: INSECURE_LOCAL_NON_LOOPBACK_ERROR,
     })
   }
   if (value.mode !== LarkMode.WEBHOOK) return
@@ -171,8 +178,7 @@ function validateLarkWebhookSecurity(
     issueCtx.addIssue({
       code: 'custom',
       path: ['encryptKey'],
-      message:
-        'Lark webhook mode requires encryptKey or verificationToken (or explicit allowInsecureLocalOnly: true on a standalone loopback webhook.host)',
+      message: WEBHOOK_CREDENTIAL_REQUIRED_ERROR,
     })
   }
 }
@@ -193,27 +199,44 @@ export function isSafeHttpUrl(rawUrl: string): boolean {
  */
 export const LarkWebhookConfigSchema = z
   .object({
-    host: z.string().min(MIN_NON_EMPTY_LENGTH).default(DEFAULT_LARK_WEBHOOK_HOST),
-    port: z.number().int().min(MIN_PORT).max(MAX_PORT).default(DEFAULT_LARK_WEBHOOK_PORT),
-    path: z.string().min(MIN_NON_EMPTY_LENGTH).default(DEFAULT_LARK_WEBHOOK_PATH),
-    mountOnWebui: z.boolean().default(false),
+    host: z
+      .string()
+      .min(MIN_NON_EMPTY_LENGTH)
+      .default(DEFAULT_LARK_WEBHOOK_HOST)
+      .meta({ title: '监听地址' }),
+    port: z
+      .number()
+      .int()
+      .min(MIN_PORT)
+      .max(MAX_PORT)
+      .default(DEFAULT_LARK_WEBHOOK_PORT)
+      .meta({ title: '监听端口' }),
+    path: z
+      .string()
+      .min(MIN_NON_EMPTY_LENGTH)
+      .default(DEFAULT_LARK_WEBHOOK_PATH)
+      .meta({ title: '回调路径' }),
+    mountOnWebui: z.boolean().default(false).meta({ title: '复用 WebUI 端口挂载' }),
     maxBodyBytes: z
       .number()
       .int()
       .min(MIN_WEBHOOK_BODY_BYTES)
       .max(MAX_WEBHOOK_BODY_BYTES)
-      .default(DEFAULT_LARK_WEBHOOK_MAX_BODY_BYTES),
+      .default(DEFAULT_LARK_WEBHOOK_MAX_BODY_BYTES)
+      .meta({ title: '最大请求体大小', unit: 'bytes' }),
     eventDedupeCapacity: z
       .number()
       .int()
       .min(MIN_EVENT_DEDUPE_CAPACITY)
       .max(MAX_EVENT_DEDUPE_CAPACITY)
-      .default(DEFAULT_LARK_EVENT_DEDUPE_CAPACITY),
+      .default(DEFAULT_LARK_EVENT_DEDUPE_CAPACITY)
+      .meta({ title: '事件去重缓存容量' }),
     eventDedupeTtlMs: z
       .number()
       .int()
       .min(MIN_EVENT_DEDUPE_TTL_MS)
-      .default(DEFAULT_LARK_EVENT_DEDUPE_TTL_MS),
+      .default(DEFAULT_LARK_EVENT_DEDUPE_TTL_MS)
+      .meta({ title: '事件去重保留时长', unit: 'ms' }),
   })
   .strict()
 
@@ -226,12 +249,14 @@ export const LarkWsConfigSchema = z
       .number()
       .int()
       .min(MIN_HEARTBEAT_MS)
-      .default(DEFAULT_LARK_WS_HEARTBEAT_INTERVAL_MS),
+      .default(DEFAULT_LARK_WS_HEARTBEAT_INTERVAL_MS)
+      .meta({ title: '心跳发送间隔', unit: 'ms' }),
     heartbeatTimeoutMs: z
       .number()
       .int()
       .min(MIN_HEARTBEAT_MS)
-      .default(DEFAULT_LARK_WS_HEARTBEAT_TIMEOUT_MS),
+      .default(DEFAULT_LARK_WS_HEARTBEAT_TIMEOUT_MS)
+      .meta({ title: '心跳响应超时', unit: 'ms' }),
   })
   .strict()
 
@@ -245,8 +270,12 @@ export const LarkStreamingConfigSchema = z
       .int()
       .min(MIN_EDIT_INTERVAL_MS)
       .max(MAX_EDIT_INTERVAL_MS)
-      .default(DEFAULT_LARK_STREAMING_EDIT_INTERVAL_MS),
-    useInteractiveCardForStreaming: z.boolean().default(true),
+      .default(DEFAULT_LARK_STREAMING_EDIT_INTERVAL_MS)
+      .meta({ title: '卡片编辑最小间隔', unit: 'ms' }),
+    useInteractiveCardForStreaming: z
+      .boolean()
+      .default(true)
+      .meta({ title: '使用交互式卡片流式输出' }),
   })
   .strict()
 
@@ -259,12 +288,14 @@ export const LarkTokenConfigSchema = z
       .number()
       .int()
       .min(MIN_REFRESH_SKEW_MS)
-      .default(DEFAULT_LARK_TOKEN_REFRESH_SKEW_MS),
+      .default(DEFAULT_LARK_TOKEN_REFRESH_SKEW_MS)
+      .meta({ title: '令牌提前刷新窗口', unit: 'ms' }),
     requestTimeoutMs: z
       .number()
       .int()
       .min(MIN_REQUEST_TIMEOUT_MS)
-      .default(DEFAULT_LARK_REQUEST_TIMEOUT_MS),
+      .default(DEFAULT_LARK_REQUEST_TIMEOUT_MS)
+      .meta({ title: '令牌请求超时', unit: 'ms' }),
   })
   .strict()
 
@@ -273,12 +304,13 @@ export const LarkTokenConfigSchema = z
  */
 export const LarkEnterpriseConfigSchema = z
   .object({
-    syncChatRoles: z.boolean().default(false),
+    syncChatRoles: z.boolean().default(false).meta({ title: '同步企业群角色信息' }),
     chatRoleCacheTtlMs: z
       .number()
       .int()
       .min(MIN_EVENT_DEDUPE_TTL_MS)
-      .default(DEFAULT_LARK_CHAT_ROLE_CACHE_TTL_MS),
+      .default(DEFAULT_LARK_CHAT_ROLE_CACHE_TTL_MS)
+      .meta({ title: '群角色缓存有效期', unit: 'ms' }),
   })
   .strict()
 
@@ -319,7 +351,7 @@ export const LarkConfigSchema = z
       .min(MIN_NON_EMPTY_LENGTH)
       .optional()
       .meta({
-        title: 'Webhook Encrypt Key',
+        title: '加密密钥 (Encrypt Key)',
         description: 'Webhook 模式下启用事件加密与验签时填写',
         secret: true,
         secretKeyHint: 'lark_encrypt_key',
@@ -331,7 +363,7 @@ export const LarkConfigSchema = z
       .min(MIN_NON_EMPTY_LENGTH)
       .optional()
       .meta({
-        title: 'Webhook Verification Token',
+        title: '校验令牌 (Verification Token)',
         secret: true,
         secretKeyHint: 'lark_verification_token',
         group: 'transport',
@@ -349,7 +381,7 @@ export const LarkConfigSchema = z
     apiBaseUrl: z
       .url()
       .refine((value) => hasAllowedProtocol(value, ALLOWED_HTTP_PROTOCOLS), {
-        message: 'apiBaseUrl must use http:// or https:// protocol',
+        message: API_BASE_URL_PROTOCOL_ERROR,
       })
       .default(DEFAULT_LARK_API_BASE_URL)
       .meta({
@@ -362,7 +394,7 @@ export const LarkConfigSchema = z
     wsEndpoint: z
       .url()
       .refine((value) => hasAllowedProtocol(value, ALLOWED_WS_PROTOCOLS), {
-        message: 'wsEndpoint must use ws:// or wss:// protocol',
+        message: WS_ENDPOINT_PROTOCOL_ERROR,
       })
       .optional()
       .meta({
@@ -444,7 +476,7 @@ export const LarkConfigSchema = z
       issueCtx.addIssue({
         code: 'custom',
         path: ['appSecret'],
-        message: 'Lark adapter requires a non-empty appSecret',
+        message: APP_SECRET_REQUIRED_ERROR,
       })
     }
     validateLarkWebhookSecurity(value, issueCtx)

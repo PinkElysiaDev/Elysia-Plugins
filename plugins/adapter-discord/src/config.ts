@@ -47,6 +47,12 @@ const BOT_AUTH_HEADER_PATTERN = /\bBot\s+[A-Za-z0-9._-]{8,}/g
 const DISCORD_PATH_TOKEN_PATTERN = /(\/(?:interactions|webhooks)\/[^/\s]+\/)([^/\s?]+)/g
 const ALLOWED_HTTP_PROTOCOLS: readonly string[] = ['http:', 'https:']
 const ALLOWED_WS_PROTOCOLS: readonly string[] = ['ws:', 'wss:']
+const SLASH_NAME_ERROR_MESSAGE = '指令名称只能包含 1-32 位小写字母、数字、短横线或下划线'
+const GATEWAY_URL_PROTOCOL_ERROR = 'Discord 网关地址必须使用 ws:// 或 wss:// 协议'
+const SHARD_RANGE_ERROR = '当前分片编号必须小于总分片数'
+const SESSION_DELAY_RANGE_ERROR = '最大重连等待时间不能小于最小重连等待时间'
+const TOKEN_REQUIRED_ERROR = '请填写 Discord 机器人令牌（Bot Token）'
+const API_BASE_URL_PROTOCOL_ERROR = 'Discord 接口地址必须使用 http:// 或 https:// 协议'
 
 /** Automatic component interaction acknowledgement policies (`as const`). */
 export const DiscordComponentAckMode = {
@@ -66,8 +72,8 @@ const VALID_OPTION_TYPE_VALUES = Object.values(DiscordApplicationCommandOptionTy
 /** Synchronous Zod v4 schema for a Discord Slash Command choice entry. */
 export const DiscordSlashCommandChoiceSchema = z
   .object({
-    name: z.string().min(1).max(MAX_SLASH_DESCRIPTION_LENGTH),
-    value: z.union([z.string().min(1), z.number()]),
+    name: z.string().min(1).max(MAX_SLASH_DESCRIPTION_LENGTH).meta({ title: '选项显示名称' }),
+    value: z.union([z.string().min(1), z.number()]).meta({ title: '选项值' }),
   })
   .strict()
 
@@ -76,18 +82,29 @@ export const DiscordSlashCommandOptionSchema: z.ZodType<DiscordSlashCommandOptio
   z.lazy(() =>
     z
       .object({
-        name: z.string().min(1).max(MAX_SLASH_NAME_LENGTH).regex(SLASH_NAME_PATTERN),
-        description: z.string().min(1).max(MAX_SLASH_DESCRIPTION_LENGTH),
-        type: z.union(
-          VALID_OPTION_TYPE_VALUES.map((optionType) => z.literal(optionType)) as [
-            z.ZodLiteral<DiscordApplicationCommandOptionType>,
-            z.ZodLiteral<DiscordApplicationCommandOptionType>,
-            ...z.ZodLiteral<DiscordApplicationCommandOptionType>[],
-          ],
-        ),
-        required: z.boolean().optional(),
-        choices: z.array(DiscordSlashCommandChoiceSchema).optional(),
-        options: z.array(DiscordSlashCommandOptionSchema).optional(),
+        name: z
+          .string()
+          .min(1)
+          .max(MAX_SLASH_NAME_LENGTH)
+          .regex(SLASH_NAME_PATTERN, SLASH_NAME_ERROR_MESSAGE)
+          .meta({ title: '参数名称' }),
+        description: z
+          .string()
+          .min(1)
+          .max(MAX_SLASH_DESCRIPTION_LENGTH)
+          .meta({ title: '参数描述' }),
+        type: z
+          .union(
+            VALID_OPTION_TYPE_VALUES.map((optionType) => z.literal(optionType)) as [
+              z.ZodLiteral<DiscordApplicationCommandOptionType>,
+              z.ZodLiteral<DiscordApplicationCommandOptionType>,
+              ...z.ZodLiteral<DiscordApplicationCommandOptionType>[],
+            ],
+          )
+          .meta({ title: '参数类型' }),
+        required: z.boolean().optional().meta({ title: '是否必填' }),
+        choices: z.array(DiscordSlashCommandChoiceSchema).optional().meta({ title: '预设选项' }),
+        options: z.array(DiscordSlashCommandOptionSchema).optional().meta({ title: '子参数列表' }),
       })
       .strict(),
   )
@@ -95,42 +112,63 @@ export const DiscordSlashCommandOptionSchema: z.ZodType<DiscordSlashCommandOptio
 /** Synchronous Zod v4 schema for a declarative Discord Slash Command definition. */
 export const DiscordSlashCommandSchema: z.ZodType<DiscordSlashCommandDefinition> = z
   .object({
-    name: z.string().min(1).max(MAX_SLASH_NAME_LENGTH).regex(SLASH_NAME_PATTERN),
-    description: z.string().min(1).max(MAX_SLASH_DESCRIPTION_LENGTH),
-    options: z.array(DiscordSlashCommandOptionSchema).optional(),
-    dm_permission: z.boolean().optional(),
+    name: z
+      .string()
+      .min(1)
+      .max(MAX_SLASH_NAME_LENGTH)
+      .regex(SLASH_NAME_PATTERN, SLASH_NAME_ERROR_MESSAGE)
+      .meta({ title: '指令名称' }),
+    description: z.string().min(1).max(MAX_SLASH_DESCRIPTION_LENGTH).meta({ title: '指令描述' }),
+    options: z.array(DiscordSlashCommandOptionSchema).optional().meta({ title: '参数列表' }),
+    dm_permission: z.boolean().optional().meta({ title: '允许私信调用' }),
   })
   .strict()
 
 /** Synchronous Zod v4 schema for opt-in Discord privileged Gateway intent toggles. */
 export const DiscordPrivilegedIntentsConfigSchema = z
   .object({
-    messageContent: z.boolean().default(false),
-    guildMembers: z.boolean().default(false),
+    messageContent: z
+      .boolean()
+      .default(false)
+      .meta({ title: '读取消息正文权限 (Message Content)' }),
+    guildMembers: z.boolean().default(false).meta({ title: '读取服务器成员列表 (Guild Members)' }),
   })
   .strict()
 
 /** Synchronous Zod v4 schema for Discord Gateway v10 transport and heartbeat settings. */
 export const DiscordGatewayConfigSchema = z
   .object({
-    url: z.url().optional(),
-    intents: z.number().int().nonnegative().default(DISCORD_DEFAULT_INTENTS),
-    privilegedIntents: DiscordPrivilegedIntentsConfigSchema.prefault({}),
-    shard: z.tuple([z.number().int().nonnegative(), z.number().int().positive()]).optional(),
-    heartbeatJitterRatio: z.number().min(0).max(1).optional(),
+    url: z.url().optional().meta({ title: '网关 WebSocket 地址' }),
+    intents: z
+      .number()
+      .int()
+      .nonnegative()
+      .default(DISCORD_DEFAULT_INTENTS)
+      .meta({ title: '网关订阅位掩码 (Intents)' }),
+    privilegedIntents: DiscordPrivilegedIntentsConfigSchema.prefault({}).meta({
+      title: '特权订阅意图',
+    }),
+    shard: z
+      .tuple([z.number().int().nonnegative(), z.number().int().positive()])
+      .optional()
+      .meta({ title: '分片配置 [编号, 总数]' }),
+    heartbeatJitterRatio: z.number().min(0).max(1).optional().meta({ title: '心跳抖动比例' }),
     invalidSessionDelayMinMs: z
       .number()
       .int()
       .nonnegative()
-      .default(DISCORD_DEFAULT_INVALID_SESSION_MIN_MS),
+      .default(DISCORD_DEFAULT_INVALID_SESSION_MIN_MS)
+      .meta({ title: '会话失效最小重连等待', unit: 'ms' }),
     invalidSessionDelayMaxMs: z
       .number()
       .int()
       .nonnegative()
-      .default(DISCORD_DEFAULT_INVALID_SESSION_MAX_MS),
+      .default(DISCORD_DEFAULT_INVALID_SESSION_MAX_MS)
+      .meta({ title: '会话失效最大重连等待', unit: 'ms' }),
     autoAckComponentMode: z
       .enum([DiscordComponentAckMode.DEFERRED_UPDATE, DiscordComponentAckMode.NONE])
-      .default(DiscordComponentAckMode.DEFERRED_UPDATE),
+      .default(DiscordComponentAckMode.DEFERRED_UPDATE)
+      .meta({ title: '组件交互自动确认模式' }),
   })
   .strict()
   .superRefine((value, issueCtx) => {
@@ -138,21 +176,21 @@ export const DiscordGatewayConfigSchema = z
       issueCtx.addIssue({
         code: 'custom',
         path: ['url'],
-        message: 'Discord gateway.url must use ws:// or wss:// protocol',
+        message: GATEWAY_URL_PROTOCOL_ERROR,
       })
     }
     if (value.shard !== undefined && value.shard[0] >= value.shard[1]) {
       issueCtx.addIssue({
         code: 'custom',
         path: ['shard'],
-        message: 'Discord gateway.shard[0] must be strictly less than shard[1]',
+        message: SHARD_RANGE_ERROR,
       })
     }
     if (value.invalidSessionDelayMaxMs < value.invalidSessionDelayMinMs) {
       issueCtx.addIssue({
         code: 'custom',
         path: ['invalidSessionDelayMaxMs'],
-        message: 'invalidSessionDelayMaxMs must be >= invalidSessionDelayMinMs',
+        message: SESSION_DELAY_RANGE_ERROR,
       })
     }
   })
@@ -165,17 +203,20 @@ export const DiscordRateLimitConfigSchema = z
       .int()
       .nonnegative()
       .max(MAX_RATE_LIMIT_RETRIES)
-      .default(DISCORD_DEFAULT_MAX_RATE_LIMIT_RETRIES),
+      .default(DISCORD_DEFAULT_MAX_RATE_LIMIT_RETRIES)
+      .meta({ title: '限流最大重试次数' }),
     defaultRetryAfterMs: z
       .number()
       .int()
       .min(MIN_RETRY_AFTER_MS)
-      .default(DISCORD_DEFAULT_RETRY_AFTER_MS),
+      .default(DISCORD_DEFAULT_RETRY_AFTER_MS)
+      .meta({ title: '默认重试等待时长', unit: 'ms' }),
     maxRetryAfterMs: z
       .number()
       .int()
       .min(MIN_RETRY_AFTER_MS)
-      .default(DISCORD_DEFAULT_MAX_RETRY_AFTER_MS),
+      .default(DISCORD_DEFAULT_MAX_RETRY_AFTER_MS)
+      .meta({ title: '最大重试等待时长', unit: 'ms' }),
   })
   .strict()
 
@@ -187,7 +228,8 @@ export const DiscordStreamingConfigSchema = z
       .int()
       .nonnegative()
       .max(MAX_STREAMING_EDIT_INTERVAL_MS)
-      .default(DISCORD_DEFAULT_MIN_EDIT_INTERVAL_MS),
+      .default(DISCORD_DEFAULT_MIN_EDIT_INTERVAL_MS)
+      .meta({ title: '流式消息编辑最小间隔', unit: 'ms' }),
   })
   .strict()
 
@@ -200,14 +242,14 @@ export const DiscordStreamingConfigSchema = z
 export const DiscordConfigSchema = z
   .object({
     token: z.string().min(1).meta({
-      title: 'Discord Bot Token',
+      title: '机器人令牌 (Bot Token)',
       description: '在 Discord 开发者后台创建的机器人令牌',
       secret: true,
       secretKeyHint: 'discord_bot_token',
       group: 'connection',
     }),
     applicationId: z.string().min(1).optional().meta({
-      title: 'Application ID',
+      title: '应用 ID (Application ID)',
       description: '注册斜杠命令所需的应用 ID；留空时连接后自动获取',
       group: 'connection',
     }),
@@ -276,14 +318,14 @@ export const DiscordConfigSchema = z
       issueCtx.addIssue({
         code: 'custom',
         path: ['token'],
-        message: 'Discord adapter requires a non-empty token',
+        message: TOKEN_REQUIRED_ERROR,
       })
     }
     if (!hasAllowedProtocol(value.apiBaseUrl, ALLOWED_HTTP_PROTOCOLS)) {
       issueCtx.addIssue({
         code: 'custom',
         path: ['apiBaseUrl'],
-        message: 'Discord apiBaseUrl must use http:// or https:// protocol',
+        message: API_BASE_URL_PROTOCOL_ERROR,
       })
     }
   })

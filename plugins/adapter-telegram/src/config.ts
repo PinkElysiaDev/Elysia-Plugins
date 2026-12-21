@@ -34,6 +34,11 @@ const HTTP_STATUS_INTERNAL_ERROR = 500
 const ALLOWED_HTTP_PROTOCOLS: readonly string[] = Object.freeze(['http:', 'https:'])
 const TELEGRAM_BOT_PATH_TOKEN_PATTERN = /(\/(?:file\/)?bot)([^/?#\s]+)/gi
 const TELEGRAM_REDACTED_MARKER = '***'
+const BOT_TOKEN_REQUIRED_ERROR = '请填写 Telegram 机器人令牌（Bot Token）'
+const API_BASE_URL_PROTOCOL_ERROR = 'Telegram 接口地址必须使用 http:// 或 https:// 协议'
+const WEBHOOK_SECRET_REQUIRED_ERROR = 'Telegram Webhook 模式需要填写回调校验密钥（Secret Token）'
+const WEBHOOK_PUBLIC_URL_PROTOCOL_ERROR =
+  'Telegram Webhook 公网地址必须使用 http:// 或 https:// 协议'
 
 /** Canonical platform identifier registered with `ctx.protocol`. */
 export const TELEGRAM_PLATFORM = 'telegram' as const
@@ -144,17 +149,32 @@ export const TelegramPollingConfigSchema = z
       .int()
       .min(MIN_POLLING_TIMEOUT_SEC)
       .max(MAX_POLLING_TIMEOUT_SEC)
-      .default(DEFAULT_POLLING_TIMEOUT_SEC),
+      .default(DEFAULT_POLLING_TIMEOUT_SEC)
+      .meta({ title: '长轮询超时', unit: 's' }),
     limit: z
       .number()
       .int()
       .min(MIN_POLLING_LIMIT)
       .max(MAX_POLLING_LIMIT)
-      .default(DEFAULT_POLLING_LIMIT),
-    allowedUpdates: z.array(z.string().min(1)).default([...DEFAULT_ALLOWED_UPDATES]),
-    backoffBaseMs: z.number().int().min(MIN_BACKOFF_MS).default(DEFAULT_POLLING_BACKOFF_BASE_MS),
-    backoffMaxMs: z.number().int().min(MIN_BACKOFF_MAX_MS).default(DEFAULT_POLLING_BACKOFF_MAX_MS),
-    shouldDropPendingUpdates: z.boolean().default(false),
+      .default(DEFAULT_POLLING_LIMIT)
+      .meta({ title: '单次拉取更新上限' }),
+    allowedUpdates: z
+      .array(z.string().min(1))
+      .default([...DEFAULT_ALLOWED_UPDATES])
+      .meta({ title: '订阅的事件类型列表' }),
+    backoffBaseMs: z
+      .number()
+      .int()
+      .min(MIN_BACKOFF_MS)
+      .default(DEFAULT_POLLING_BACKOFF_BASE_MS)
+      .meta({ title: '初始退避延迟', unit: 'ms' }),
+    backoffMaxMs: z
+      .number()
+      .int()
+      .min(MIN_BACKOFF_MAX_MS)
+      .default(DEFAULT_POLLING_BACKOFF_MAX_MS)
+      .meta({ title: '最大退避延迟', unit: 'ms' }),
+    shouldDropPendingUpdates: z.boolean().default(false).meta({ title: '启动时丢弃积压更新' }),
   })
   .strict()
 
@@ -163,18 +183,29 @@ export const TelegramPollingConfigSchema = z
  */
 export const TelegramWebhookConfigSchema = z
   .object({
-    host: z.string().min(1).default(DEFAULT_WEBHOOK_HOST),
-    port: z.number().int().min(MIN_PORT).max(MAX_PORT).default(DEFAULT_WEBHOOK_PORT),
-    path: z.string().min(1).default(DEFAULT_WEBHOOK_PATH),
+    host: z.string().min(1).default(DEFAULT_WEBHOOK_HOST).meta({ title: '监听地址' }),
+    port: z
+      .number()
+      .int()
+      .min(MIN_PORT)
+      .max(MAX_PORT)
+      .default(DEFAULT_WEBHOOK_PORT)
+      .meta({ title: '监听端口' }),
+    path: z.string().min(1).default(DEFAULT_WEBHOOK_PATH).meta({ title: '回调路径' }),
     secretToken: z.string().min(1).optional().meta({
       title: 'Webhook 密钥令牌 (secret_token)',
       secret: true,
       secretKeyHint: 'telegram_webhook_secret',
     }),
-    publicUrl: z.url().optional(),
-    shouldRegisterWebhook: z.boolean().default(false),
-    maxBodyBytes: z.number().int().min(MIN_WEBHOOK_BODY_BYTES).default(DEFAULT_WEBHOOK_MAX_BYTES),
-    mountOnWebui: z.boolean().default(false),
+    publicUrl: z.url().optional().meta({ title: 'Webhook 公网回调地址' }),
+    shouldRegisterWebhook: z.boolean().default(false).meta({ title: '启动时自动注册 Webhook' }),
+    maxBodyBytes: z
+      .number()
+      .int()
+      .min(MIN_WEBHOOK_BODY_BYTES)
+      .default(DEFAULT_WEBHOOK_MAX_BYTES)
+      .meta({ title: '最大请求体大小', unit: 'bytes' }),
+    mountOnWebui: z.boolean().default(false).meta({ title: '复用 WebUI 端口挂载' }),
   })
   .strict()
 
@@ -193,7 +224,7 @@ export const TelegramConfigSchema = z
       group: 'connection',
     }),
     botToken: z.string().min(1).meta({
-      title: 'Bot Token',
+      title: '机器人令牌 (Bot Token)',
       description: '向 @BotFather 申请的机器人令牌',
       secret: true,
       secretKeyHint: 'telegram_bot_token',
@@ -297,14 +328,14 @@ export const TelegramConfigSchema = z
       issueCtx.addIssue({
         code: 'custom',
         path: ['botToken'],
-        message: 'Telegram adapter requires a non-empty botToken',
+        message: BOT_TOKEN_REQUIRED_ERROR,
       })
     }
     if (!hasAllowedHttpProtocol(value.apiBaseUrl)) {
       issueCtx.addIssue({
         code: 'custom',
         path: ['apiBaseUrl'],
-        message: 'Telegram apiBaseUrl must use http:// or https://',
+        message: API_BASE_URL_PROTOCOL_ERROR,
       })
     }
     if (
@@ -314,14 +345,14 @@ export const TelegramConfigSchema = z
       issueCtx.addIssue({
         code: 'custom',
         path: ['webhook', 'secretToken'],
-        message: 'Telegram webhook mode requires webhook.secretToken',
+        message: WEBHOOK_SECRET_REQUIRED_ERROR,
       })
     }
     if (value.webhook.publicUrl !== undefined && !hasAllowedHttpProtocol(value.webhook.publicUrl)) {
       issueCtx.addIssue({
         code: 'custom',
         path: ['webhook', 'publicUrl'],
-        message: 'Telegram webhook.publicUrl must use http:// or https://',
+        message: WEBHOOK_PUBLIC_URL_PROTOCOL_ERROR,
       })
     }
   })

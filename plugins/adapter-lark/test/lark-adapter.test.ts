@@ -1915,7 +1915,7 @@ describe('Lark Open Platform adapter (@elysia-ai/plugin-adapter-lark)', () => {
         apiBaseUrl: 'https://open.feishu.invalid',
         webhook: { host: '127.0.0.1', port: 0, path: '/lark/webhook', mountOnWebui: true },
       }),
-    ).toThrow(/mountOnWebui/)
+    ).toThrow(/复用 WebUI 端口挂载 Webhook 时不能开启本机免密模式/)
 
     let mountedSubApp: LarkWebuiFetchApp | null = null
     kernel.root.provide('webui' as never, {
