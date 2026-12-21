@@ -1,0 +1,53 @@
+{
+  "name": "@elysia-ai/plugin-adapter-qq",
+  "version": "0.1.0",
+  "description": "Elysia-AI official QQ Open Platform bot adapter plugin (Group, C2C, Guild & DMS, WebSocket & Ed25519 Webhook, COS chunked upload, native Markdown & buttons)",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=24.9.0"
+  },
+  "scripts": {
+    "build": "tsdown src/index.ts --dts --format esm --clean",
+    "typecheck": "tsc --noEmit"
+  },
+  "tsdown": {
+    "fixedExtension": false
+  },
+  "elysia": {
+    "manifestVersion": 1,
+    "kind": "adapter",
+    "displayName": "QQ 官方机器人适配器",
+    "description": "接入 QQ 开放平台官方机器人协议（群聊、单聊、频道与频道私信），支持 WebSocket 与 Ed25519 Webhook、富媒体分片上传、原生 Markdown 与交互按钮",
+    "category": "adapter",
+    "minEngineVersion": ">=0.1.0",
+    "services": {
+      "inject": [
+        "protocol"
+      ],
+      "optional": [
+        "webui"
+      ]
+    },
+    "reusable": true
+  },
+  "dependencies": {
+    "@elysia-ai/kernel": "link:../../../Elysia-AI/packages/kernel",
+    "@elysia-ai/protocol": "link:../../../Elysia-AI/packages/protocol",
+    "ws": "^8.23.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.18.2"
+  },
+  "license": "Apache-2.0"
+}
