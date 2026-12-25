@@ -350,6 +350,8 @@ export interface SatoriReadyBody {
   readonly proxy_urls: readonly string[]
   /** Elysia camelCase proxy URL alias aligned with `412-adapter-and-encoder.md`. */
   readonly proxyUrls: readonly string[]
+  /** Unique per-server-instance stream identifier used to detect sequence resets on restart. */
+  readonly stream_id?: string
 }
 
 /**

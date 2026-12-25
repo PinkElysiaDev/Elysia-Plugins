@@ -13,6 +13,7 @@ import {
 } from '@elysia-ai/protocol'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
+  buildTelegramMessageKey,
   createTelegramAdapter,
   DEFAULT_CALLBACK_ANSWER_FALLBACK_DELAY_MS,
   escapeTelegramHtml,
@@ -27,6 +28,7 @@ import {
   type TelegramBot,
   TelegramCommandSkipReason,
   TelegramConfigSchema,
+  TelegramEditThrottler,
   TelegramMode,
   type TelegramPollingAdapter,
   TelegramWebhookAdapter,
@@ -73,6 +75,10 @@ const LONG_ACTION_ID_LENGTH = 90
 const OVERLONG_COMMAND_NAME_LENGTH = 33
 const OVERLONG_DESCRIPTION_LENGTH = 260
 const BASE_UNIX_TIME = 1_700_000_000
+const STREAM_EDIT_MESSAGE_ID = 99
+const STREAM_EDIT_MESSAGE_ID_STR = String(STREAM_EDIT_MESSAGE_ID)
+const INFLIGHT_EDIT_MESSAGE_ID_STR = '100'
+const STALE_ABORT_SETTLE_DELAY_MS = FAST_EDIT_INTERVAL_MS * 2
 
 interface RecordedApiCall {
   readonly url: string
@@ -1434,12 +1440,12 @@ describe('Telegram Bot API adapter (@elysia-ai/plugin-adapter-telegram)', () => 
     await adapter.start(new AbortController().signal)
 
     const bot = kernel.root.protocol.getBot(TELEGRAM_PLATFORM, TEST_BOT_ID_STR) as TelegramBot
-    let asyncReplyFinished = false
+    let hasAsyncReplyFinished = false
     kernel.root.on('protocol/interaction', (event) => {
       void (async () => {
         await delayMs(ASYNC_APPROVAL_LISTENER_DELAY_MS)
         await bot.replyInteraction(event.interactionId, '已批准')
-        asyncReplyFinished = true
+        hasAsyncReplyFinished = true
       })()
     })
 
@@ -1467,7 +1473,7 @@ describe('Telegram Bot API adapter (@elysia-ai/plugin-adapter-telegram)', () => 
     // Immediately after webhook returns, fallback must NOT have stolen the claim synchronously.
     expect(calls.filter((entry) => entry.method === 'answerCallbackQuery')).toHaveLength(0)
 
-    await waitForCondition(() => asyncReplyFinished)
+    await waitForCondition(() => hasAsyncReplyFinished)
     // Wait past the fallback grace period to confirm the cancelled timer never emits a second empty answer.
     await delayMs(POST_FALLBACK_SETTLE_DELAY_MS)
 
@@ -1607,5 +1613,116 @@ describe('Telegram Bot API adapter (@elysia-ai/plugin-adapter-telegram)', () => 
             'cq_disposed_before_fallback',
       ),
     ).toBe(false)
+  })
+
+  it('PL10: isolates per-waiter aborts in coalesced TelegramEditThrottler batches and bot.editMessage calls', async () => {
+    const dispatchedTexts: string[] = []
+    const { fetchFn } = createRecordedFetch((call, init) => {
+      if (call.method === 'getMe') return createGetMeResponse()
+      if (call.method === 'editMessageText') {
+        if (init?.signal?.aborted) {
+          return Promise.reject(init.signal.reason ?? new DOMException('Aborted', 'AbortError'))
+        }
+        dispatchedTexts.push(String((call.body as Record<string, unknown>).text ?? ''))
+        return createJsonResponse({ ok: true, result: { message_id: STREAM_EDIT_MESSAGE_ID } })
+      }
+      return createJsonResponse({ ok: true, result: true })
+    })
+
+    const adapter = createTelegramAdapter(
+      kernel.root,
+      TelegramConfigSchema.parse({
+        botToken: TEST_BOT_TOKEN,
+        mode: TelegramMode.WEBHOOK,
+        streamingEditMinIntervalMs: FAST_EDIT_INTERVAL_MS,
+        webhook: { host: '127.0.0.1', port: 0, secretToken: TEST_WEBHOOK_SECRET },
+      }),
+      { fetchFn },
+    )
+    await adapter.start(new AbortController().signal)
+    const bot = kernel.root.protocol.getBot(TELEGRAM_PLATFORM, TEST_BOT_ID_STR) as TelegramBot
+    const target: ChannelTarget = {
+      platform: TELEGRAM_PLATFORM,
+      botId: TEST_BOT_ID_STR,
+      channelId: String(TEST_GROUP_CHAT_ID),
+      guildId: String(TEST_GROUP_CHAT_ID),
+      isDirect: false,
+    }
+
+    try {
+      // (a) third aborts before timer -> third rejects, second resolves & dispatches second's text
+      const thirdAbort = new AbortController()
+      await bot.editMessage(target, STREAM_EDIT_MESSAGE_ID_STR, 'first')
+      const secondPromise = bot.editMessage(target, STREAM_EDIT_MESSAGE_ID_STR, 'second')
+      const thirdPromise = bot.editMessage(target, STREAM_EDIT_MESSAGE_ID_STR, 'third', {
+        signal: thirdAbort.signal,
+      })
+      thirdAbort.abort(new DOMException('third aborted', 'AbortError'))
+      await expect(thirdPromise).rejects.toThrow()
+      await expect(secondPromise).resolves.toBeUndefined()
+      expect(dispatchedTexts).toEqual(['first', 'second'])
+
+      // (b) second aborts while third remains -> second rejects, third dispatches
+      const secondAbort = new AbortController()
+      const nextSecondPromise = bot.editMessage(target, STREAM_EDIT_MESSAGE_ID_STR, 'second-b', {
+        signal: secondAbort.signal,
+      })
+      const nextThirdPromise = bot.editMessage(target, STREAM_EDIT_MESSAGE_ID_STR, 'third-b')
+      secondAbort.abort(new DOMException('second aborted', 'AbortError'))
+      await expect(nextSecondPromise).rejects.toThrow()
+      await expect(nextThirdPromise).resolves.toBeUndefined()
+      expect(dispatchedTexts).toEqual(['first', 'second', 'third-b'])
+
+      // (c) both second and third abort before timer -> nothing stale is dispatched
+      const firstAbortController = new AbortController()
+      const secondAbortController = new AbortController()
+      const firstAbortedEdit = bot.editMessage(target, STREAM_EDIT_MESSAGE_ID_STR, 'stale-a', {
+        signal: firstAbortController.signal,
+      })
+      const secondAbortedEdit = bot.editMessage(target, STREAM_EDIT_MESSAGE_ID_STR, 'stale-b', {
+        signal: secondAbortController.signal,
+      })
+      firstAbortController.abort()
+      secondAbortController.abort()
+      await expect(firstAbortedEdit).rejects.toThrow()
+      await expect(secondAbortedEdit).rejects.toThrow()
+      await delayMs(STALE_ABORT_SETTLE_DELAY_MS)
+      expect(dispatchedTexts).toEqual(['first', 'second', 'third-b'])
+    } finally {
+      await adapter.stop()
+    }
+
+    // (d) aborting the chosen trailing waiter while in-flight keeps the batch alive for earlier waiters
+    const throttler = new TelegramEditThrottler({ minIntervalMs: FAST_EDIT_INTERVAL_MS })
+    const messageKey = buildTelegramMessageKey(
+      String(TEST_GROUP_CHAT_ID),
+      INFLIGHT_EDIT_MESSAGE_ID_STR,
+    )
+    let releaseInFlight: (() => void) | undefined
+    let observedBatchSignal: AbortSignal | undefined
+    try {
+      await throttler.scheduleEdit(messageKey, 'sig-1', async () => {})
+      const trailingAbort = new AbortController()
+      const earlierPromise = throttler.scheduleEdit(messageKey, 'sig-2', async () => {})
+      const trailingPromise = throttler.scheduleEdit(
+        messageKey,
+        'sig-3',
+        (batchSignal) => {
+          observedBatchSignal = batchSignal
+          return new Promise<void>((resolve) => {
+            releaseInFlight = resolve
+          })
+        },
+        trailingAbort.signal,
+      )
+      await waitForCondition(() => observedBatchSignal !== undefined)
+      trailingAbort.abort(new DOMException('trailing aborted in flight', 'AbortError'))
+      await expect(trailingPromise).rejects.toThrow()
+      expect(observedBatchSignal?.aborted).toBe(false)
+      releaseInFlight?.()
+      await expect(earlierPromise).resolves.toBe(true)
+    } finally {
+      throttler.dispose()
+    }
   })
 })

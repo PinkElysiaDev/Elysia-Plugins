@@ -33,7 +33,7 @@ import {
   type User,
 } from '@elysia-ai/protocol'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import WebSocket from 'ws'
+import WebSocket, { WebSocketServer } from 'ws'
 import { normalizeSatoriTimestamp } from '../src/satori/codec.ts'
 import {
   filterSafeSatoriProxyUrls,
@@ -77,7 +77,11 @@ const BASE_EPOCH_MS = 1_700_000_000_000
 const MAX_SMALL_JSON_BYTES = 256
 const MAX_SMALL_PROXY_BYTES = 64
 const REPLAY_EVENT_COUNT = 5
+const WS_INTERNAL_ERROR_CLOSE_CODE = 1011
 const WS_RESTART_CLOSE_CODE = 1012
+const AHEAD_CLIENT_SN = 10
+const THIRD_PARTY_INITIAL_SN = 100
+const THIRD_PARTY_RESTART_DELAY_MS = 20
 const HTTP_STATUS_OK = 200
 const HTTP_STATUS_FOUND = 302
 const HTTP_STATUS_BAD_REQUEST = 400
@@ -109,7 +113,7 @@ interface RecordedOutboundCall {
 }
 
 class MockEncoder extends MessageEncoder {
-  private readonly items: Element[] = []
+  private readonly bufferedElements: Element[] = []
   private readonly sink: MockLocalBot
 
   constructor(bot: MockLocalBot, target: ChannelTarget, options?: SendOptions) {
@@ -118,17 +122,17 @@ class MockEncoder extends MessageEncoder {
   }
 
   protected override async visit(element: Element): Promise<void> {
-    this.items.push(element)
+    this.bufferedElements.push(element)
   }
 
   protected override async flush(): Promise<void> {
-    if (this.items.length === 0) return
+    if (this.bufferedElements.length === 0) return
     const msgId = this.sink.recordOutbound(
       this.target,
-      [...this.items],
+      [...this.bufferedElements],
       this.options.quoteMessageId,
     )
-    this.items.length = 0
+    this.bufferedElements.length = 0
     this.results.push(msgId)
   }
 }
@@ -355,6 +359,13 @@ function createSampleInboundMessage(
       author,
       createdAt: Date.now(),
     },
+  }
+}
+
+function closeAllServerSockets(targetServer: SatoriServer, reason: string): void {
+  const rawSockets = (targetServer as unknown as { clients: Set<{ socket: WebSocket }> }).clients
+  for (const session of rawSockets) {
+    session.socket.close(WS_RESTART_CLOSE_CODE, reason)
   }
 }
 
@@ -769,7 +780,7 @@ describe('Satori v1 bidirectional federation (Server <-> Client)', () => {
     })
     await relayServer.start()
     try {
-      const relayRes = await postSatoriMethod(
+      const relayResponse = await postSatoriMethod(
         relayServer.endpointUrl as string,
         'guild.get',
         {
@@ -780,8 +791,8 @@ describe('Satori v1 bidirectional federation (Server <-> Client)', () => {
         },
         JSON.stringify({ guild_id: 'g-cascade-7' }),
       )
-      expect(relayRes.status).toBe(HTTP_STATUS_OK)
-      expect(await relayRes.json()).toEqual({ id: 'g-cascade-7', name: 'Elysia Guild' })
+      expect(relayResponse.status).toBe(HTTP_STATUS_OK)
+      expect(await relayResponse.json()).toEqual({ id: 'g-cascade-7', name: 'Elysia Guild' })
       expect(localBot.getGuildCalls).toContain('g-cascade-7')
     } finally {
       await relayServer.stop()
@@ -847,10 +858,7 @@ describe('Satori v1 bidirectional federation (Server <-> Client)', () => {
     const snBeforeDrop = client.lastSequenceNumber
     expect(snBeforeDrop).toBeGreaterThan(0)
 
-    const rawSockets = (server as unknown as { clients: Set<{ socket: WebSocket }> }).clients
-    for (const session of rawSockets) {
-      session.socket.close(WS_RESTART_CLOSE_CODE, 'simulated network drop')
-    }
+    closeAllServerSockets(server, 'simulated network drop')
     await waitForCondition(() => !client.isReady)
 
     for (let idx = 1; idx <= REPLAY_EVENT_COUNT; idx += 1) {
@@ -1436,10 +1444,10 @@ describe('Satori replay ring window, SSRF proxy defenses, and ctx.effect cleanup
           )
         })
         clientSocket?.once('close', (code) => resolve(code))
-        clientSocket?.once('error', (err) => reject(err))
+        clientSocket?.once('error', (error) => reject(error))
       })
 
-      expect(closeCode).toBe(1011)
+      expect(closeCode).toBe(WS_INTERNAL_ERROR_CLOSE_CODE)
       expect(errorTrap.uncaught).toEqual([])
       expect(errorTrap.unhandled).toEqual([])
       const serverErrors = serverKernel.logBuffer
@@ -1455,6 +1463,210 @@ describe('Satori replay ring window, SSRF proxy defenses, and ctx.effect cleanup
       errorTrap.dispose()
       await satoriServer.stop()
       await serverKernel.shutdown()
+    }
+  })
+
+  it('PL03: signals gap on sequence reset, replays same-instance events cleanly, and delivers events after server restart with or without stream_id', async () => {
+    const ring = new SatoriEventRingBuffer({
+      replayWindowMs: FIVE_MINUTES_MS,
+      maxBufferedEvents: RING_TEST_CAPACITY,
+    })
+    const makeRingEvent = (sn: number) => ({
+      sn,
+      type: 'message-created',
+      timestamp: BASE_EPOCH_MS,
+      login: { platform: TEST_PLATFORM, self_id: TEST_BOT_ID, status: SatoriLoginStatus.ONLINE },
+    })
+    ring.append(makeRingEvent)
+    ring.append(makeRingEvent)
+    const resetReplay = ring.replayAfter(AHEAD_CLIENT_SN)
+    expect(resetReplay.isGapDetected).toBe(true)
+    expect(resetReplay.events.map((event) => event.sn)).toEqual([1, 2])
+    expect(ring.replayAfter(2)).toEqual({ events: [], isGapDetected: false })
+
+    // (a) Same-instance reconnect replays missed events and ignores duplicate sn frames.
+    const sameServerKernel = await mountKernelWithProtocol()
+    const sameBot = new MockLocalBot(sameServerKernel.root)
+    sameServerKernel.root.protocol.registerBot(sameBot)
+    sameBot.setStatus(LoginStatus.ONLINE)
+
+    const serverOne = new SatoriServer(sameServerKernel.root, {
+      host: '127.0.0.1',
+      port: 0,
+      token: TEST_TOKEN,
+    })
+    let serverTwo: SatoriServer | null = null
+    const clientKernel = await mountKernelWithProtocol()
+    const restartAbort = new AbortController()
+    let restartClient: SatoriClientAdapter | null = null
+    const thirdPartyKernel = await mountKernelWithProtocol()
+    const thirdPartyAbort = new AbortController()
+    let thirdPartyClient: SatoriClientAdapter | null = null
+    let thirdPartyWss: WebSocketServer | null = null
+
+    try {
+      await serverOne.start()
+      const boundPort = serverOne.listeningPort
+      expect(boundPort).not.toBeNull()
+      const endpointUrl = serverOne.endpointUrl as string
+
+      restartClient = new SatoriClientAdapter(clientKernel.root, {
+        endpoint: endpointUrl,
+        token: TEST_TOKEN,
+        reconnectPolicy: {
+          baseDelayMs: FAST_RECONNECT_MS,
+          maxDelayMs: FAST_RECONNECT_MS,
+          jitterRatio: 0,
+        },
+      })
+      const receivedIds: string[] = []
+      clientKernel.root.on('protocol/message', (event) => receivedIds.push(event.message.id))
+
+      await restartClient.start(restartAbort.signal)
+      await restartClient.waitUntilReady()
+
+      for (const sequenceIndex of [1, 2, 3]) {
+        sameServerKernel.root.emit(
+          'protocol/message',
+          createSampleInboundMessage(
+            TEST_BOT_ID,
+            `old-${sequenceIndex}`,
+            `old message ${sequenceIndex}`,
+          ),
+        )
+      }
+      await waitForCondition(() => receivedIds.length === 3)
+      expect(restartClient.lastSequenceNumber).toBe(3)
+
+      closeAllServerSockets(serverOne, 'drop for same-instance replay')
+      await waitForCondition(() => !restartClient?.isReady)
+      sameServerKernel.root.emit(
+        'protocol/message',
+        createSampleInboundMessage(TEST_BOT_ID, 'old-4', 'missed same instance'),
+      )
+      await restartClient.waitUntilReady()
+      await waitForCondition(() => receivedIds.includes('old-4'))
+      expect(receivedIds).toEqual(['old-1', 'old-2', 'old-3', 'old-4'])
+      expect(restartClient.lastSequenceNumber).toBe(4)
+
+      // (b) Fresh SatoriServer instance restarts sequence at 0 with a new stream_id.
+      await serverOne.stop()
+      await waitForCondition(() => !restartClient?.isReady)
+
+      serverTwo = new SatoriServer(sameServerKernel.root, {
+        host: '127.0.0.1',
+        port: boundPort as number,
+        token: TEST_TOKEN,
+      })
+      await serverTwo.start()
+      await restartClient.waitUntilReady()
+      await waitForCondition(() => restartClient?.lastSequenceNumber === undefined)
+
+      for (const sequenceIndex of [1, 2, 3, 4]) {
+        sameServerKernel.root.emit(
+          'protocol/message',
+          createSampleInboundMessage(
+            TEST_BOT_ID,
+            `new-${sequenceIndex}`,
+            `new message ${sequenceIndex}`,
+          ),
+        )
+      }
+      await waitForCondition(() =>
+        ['new-1', 'new-2', 'new-3', 'new-4'].every((id) => receivedIds.includes(id)),
+      )
+      expect(receivedIds.slice(-4)).toEqual(['new-1', 'new-2', 'new-3', 'new-4'])
+      expect(restartClient.lastSequenceNumber).toBe(4)
+
+      // (c) Third-party server without stream_id restarts from sn = 1 after lastSn = 100.
+      thirdPartyWss = new WebSocketServer({ host: '127.0.0.1', port: 0, path: '/v1/events' })
+      await new Promise<void>((resolve) => thirdPartyWss?.once('listening', () => resolve()))
+      const wsPort = (thirdPartyWss.address() as { port: number }).port
+      let connectionCount = 0
+      const makeWireEvent = (sn: number, id: string) => ({
+        sn,
+        type: 'message-created',
+        timestamp: Date.now(),
+        login: {
+          platform: TEST_PLATFORM,
+          self_id: TEST_BOT_ID,
+          status: SatoriLoginStatus.ONLINE,
+        },
+        channel: { id: 'ch-tp', type: SatoriChannelType.TEXT },
+        user: { id: 'u-tp', name: 'ThirdPartyUser', is_bot: false },
+        message: { id, content: `tp-${id}` },
+      })
+
+      thirdPartyWss.on('connection', (socket) => {
+        connectionCount += 1
+        const currentConnection = connectionCount
+        socket.on('message', (raw) => {
+          const frame = JSON.parse(String(raw)) as SatoriSignalFrame
+          if (frame.op !== SatoriOpcode.IDENTIFY) return
+          socket.send(
+            JSON.stringify({
+              op: SatoriOpcode.READY,
+              body: {
+                logins: [
+                  {
+                    platform: TEST_PLATFORM,
+                    self_id: TEST_BOT_ID,
+                    status: SatoriLoginStatus.ONLINE,
+                  },
+                ],
+                proxy_urls: [],
+              },
+            }),
+          )
+          if (currentConnection === 1) {
+            socket.send(
+              JSON.stringify({
+                op: SatoriOpcode.EVENT,
+                body: makeWireEvent(THIRD_PARTY_INITIAL_SN, 'tp-100'),
+              }),
+            )
+            setTimeout(
+              () => socket.close(WS_RESTART_CLOSE_CODE, 'third-party restart'),
+              THIRD_PARTY_RESTART_DELAY_MS,
+            )
+            return
+          }
+          socket.send(JSON.stringify({ op: SatoriOpcode.EVENT, body: makeWireEvent(1, 'tp-1') }))
+          socket.send(JSON.stringify({ op: SatoriOpcode.EVENT, body: makeWireEvent(2, 'tp-2') }))
+          socket.send(JSON.stringify({ op: SatoriOpcode.EVENT, body: makeWireEvent(3, 'tp-3') }))
+          socket.send(
+            JSON.stringify({ op: SatoriOpcode.EVENT, body: makeWireEvent(3, 'tp-3-dup') }),
+          )
+        })
+      })
+
+      const thirdPartyIds: string[] = []
+      thirdPartyKernel.root.on('protocol/message', (event) => thirdPartyIds.push(event.message.id))
+      thirdPartyClient = new SatoriClientAdapter(thirdPartyKernel.root, {
+        endpoint: `http://127.0.0.1:${wsPort}`,
+        token: TEST_TOKEN,
+        reconnectPolicy: {
+          baseDelayMs: FAST_RECONNECT_MS,
+          maxDelayMs: FAST_RECONNECT_MS,
+          jitterRatio: 0,
+        },
+      })
+      await thirdPartyClient.start(thirdPartyAbort.signal)
+      await waitForCondition(() => thirdPartyIds.length === 4)
+      expect(thirdPartyIds).toEqual(['tp-100', 'tp-1', 'tp-2', 'tp-3'])
+      expect(thirdPartyClient.lastSequenceNumber).toBe(3)
+    } finally {
+      thirdPartyAbort.abort()
+      await thirdPartyClient?.stop()
+      if (thirdPartyWss !== null) {
+        await new Promise<void>((resolve) => thirdPartyWss?.close(() => resolve()))
+      }
+      await thirdPartyKernel.shutdown()
+      restartAbort.abort()
+      await restartClient?.stop()
+      await serverTwo?.stop()
+      await serverOne.stop()
+      await sameServerKernel.shutdown()
     }
   })
 })

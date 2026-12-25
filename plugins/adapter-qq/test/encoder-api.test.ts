@@ -25,6 +25,8 @@ const ERR_CODE_EXPIRED_PASSIVE_REPLY = 40034005
 const ERR_CODE_MEDIA_QUOTA_FULL = 40035007
 const ERR_CODE_CHUNK_PART_RETRY = 40093001
 const ERR_CODE_ACTIVE_IMAGE_DENIED = 40034102
+const ERR_CODE_RETRYABLE_CUSTOM = 50001
+const MUTE_DURATION_MS = 60_000
 const COS_INLINE_UPLOAD_URL = 'https://cos.example.com/upload-img'
 const COS_POOL_UPLOAD_URL = 'https://cos.example.com/pool-upload'
 const COS_PART_URL_PREFIX = 'https://cos.example.com/part-'
@@ -92,7 +94,12 @@ describe('QQMessageEncoder & QQApiClient', () => {
   it('sends passive msg_id + msg_seq, retries 40054005 & 40034005 expired fallback, and records REFIDX', async () => {
     let attempt = 0
     const { bot, calls, tokenManager } = setupBot(
-      { messaging: { retryExpiredReplyAsActive: true, retryErrorCodes: [50001] } },
+      {
+        messaging: {
+          retryExpiredReplyAsActive: true,
+          retryErrorCodes: [ERR_CODE_RETRYABLE_CUSTOM],
+        },
+      },
       () => {
         attempt += 1
         if (attempt === 1) {
@@ -331,7 +338,7 @@ describe('QQMessageEncoder & QQApiClient', () => {
       await bot.deleteMessage(encodeQQGuildDmsTarget(bot.botId, 'DMG_1'), 'm4')
       expect((await bot.getGuild('guild:G_1')).name).toBe('Test Guild')
       expect((await bot.getChannel('guild:C_1')).name).toBe('general')
-      await bot.muteGroupMember('GRP_X', 'MEM_1', 60_000)
+      await bot.muteGroupMember('GRP_X', 'MEM_1', MUTE_DURATION_MS)
       await bot.resolveJoinRequest('GRP_X', 'REQ_1', true, 'welcome')
 
       expect(
@@ -410,10 +417,10 @@ describe('QQMessageEncoder & QQApiClient', () => {
       expect((await apiClient.getGateway()).url).toBe('wss://sandbox.api.sgroup.qq.com/websocket')
       expect((await apiClient.createGuildDms('U_1', 'G_1')).guild_id).toBe('DMG_NEW')
 
-      const first = await apiClient.uploadMarkdownInlineImage(TINY_PNG_BYTES, 'a.png')
-      const second = await apiClient.uploadMarkdownInlineImage(TINY_PNG_BYTES, 'b.png')
-      expect(first.imageId).toBe('pool-1')
-      expect(second.imageId).toBe('pool-3')
+      const firstUpload = await apiClient.uploadMarkdownInlineImage(TINY_PNG_BYTES, 'a.png')
+      const secondUpload = await apiClient.uploadMarkdownInlineImage(TINY_PNG_BYTES, 'b.png')
+      expect(firstUpload.imageId).toBe('pool-1')
+      expect(secondUpload.imageId).toBe('pool-3')
       expect(
         calls.some(
           (call) => call.method === 'DELETE' && call.url.endsWith('/v2/media-images/pool-1/delete'),
@@ -442,6 +449,88 @@ describe('QQMessageEncoder & QQApiClient', () => {
       )
       expect(wsAdapter).toBeInstanceOf(QQWsAdapter)
       expect(webhookAdapter).toBeInstanceOf(QQWebhookAdapter)
+    } finally {
+      tokenManager.dispose()
+    }
+  })
+
+  it('PL09: sends V2 mixed text + multiple cards in exact order with monotonic msg_seq, quote on first, and keyboard on final segment', async () => {
+    let sentCounter = 0
+    const { bot, calls, tokenManager } = setupBot({}, () => {
+      sentCounter += 1
+      return createJsonResponse({ id: `seg-${sentCounter}` })
+    })
+
+    try {
+      const groupTarget = encodeQQGroupTarget(bot.botId, 'GRP_MIXED')
+      const groupKey = serializeChannelTargetKey(groupTarget)
+      bot.passiveTracker.recordMessage(groupKey, 'in-grp-mixed')
+      bot.refCache.record('GRP_MIXED', 'quoted-1', 'REFIDX_MIXED')
+
+      await bot.sendMessage(groupTarget, [
+        h.quote('quoted-1'),
+        h.text('before '),
+        h.card({ title: 'Card 1', footer: 'Foot 1' }, h.text('Body 1')),
+        h.text(' after'),
+        h.button({ id: 'btn_final', type: 'action', label: 'Confirm' }),
+      ])
+
+      const groupCalls = calls.filter((call) => call.url.endsWith('/v2/groups/GRP_MIXED/messages'))
+      expect(groupCalls).toHaveLength(3)
+      const [leadPayload, cardPayload, tailPayload] = groupCalls.map(
+        (call) => call.body as Record<string, unknown>,
+      )
+      expect(leadPayload).toMatchObject({
+        msg_type: QQMessageType.TEXT,
+        content: 'before ',
+        msg_id: 'in-grp-mixed',
+        msg_seq: 1,
+        message_reference: { message_id: 'REFIDX_MIXED', ignore_get_message_error: true },
+      })
+      expect(leadPayload?.keyboard).toBeUndefined()
+      expect(cardPayload).toMatchObject({
+        msg_type: QQMessageType.CARD,
+        card: { title: 'Card 1', summary: 'Body 1', footer: 'Foot 1' },
+        msg_id: 'in-grp-mixed',
+        msg_seq: 2,
+      })
+      expect(cardPayload?.message_reference).toBeUndefined()
+      expect(cardPayload?.keyboard).toBeUndefined()
+      expect(tailPayload).toMatchObject({
+        msg_type: QQMessageType.MARKDOWN,
+        markdown: { content: ' after' },
+        msg_id: 'in-grp-mixed',
+        msg_seq: 3,
+      })
+      expect(tailPayload?.message_reference).toBeUndefined()
+      expect(tailPayload?.keyboard).toBeDefined()
+
+      const c2cTarget = encodeQQC2CTarget(bot.botId, 'USER_MIXED')
+      bot.passiveTracker.recordMessage(serializeChannelTargetKey(c2cTarget), 'in-c2c-mixed')
+      await bot.sendMessage(c2cTarget, [
+        h.text('lead'),
+        h.card({ title: 'C1' }, h.text('S1')),
+        h.text('middle'),
+        h.card({ title: 'C2' }, h.markdown('**S2**')),
+        h.text('tail'),
+      ])
+
+      const c2cCalls = calls.filter((call) => call.url.endsWith('/v2/users/USER_MIXED/messages'))
+      expect(c2cCalls).toHaveLength(5)
+      const payloads = c2cCalls.map((call) => call.body as Record<string, unknown>)
+      expect(payloads.map((payload) => payload.msg_type)).toEqual([
+        QQMessageType.TEXT,
+        QQMessageType.CARD,
+        QQMessageType.TEXT,
+        QQMessageType.CARD,
+        QQMessageType.TEXT,
+      ])
+      expect(payloads.map((payload) => payload.msg_seq)).toEqual([1, 2, 3, 4, 5])
+      expect(payloads[0]?.content).toBe('lead')
+      expect(payloads[1]?.card).toEqual({ title: 'C1', summary: 'S1' })
+      expect(payloads[2]?.content).toBe('middle')
+      expect(payloads[3]?.card).toEqual({ title: 'C2', summary: '**S2**' })
+      expect(payloads[4]?.content).toBe('tail')
     } finally {
       tokenManager.dispose()
     }

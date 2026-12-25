@@ -11,6 +11,7 @@ const DEFAULT_MAX_TRACKED_MESSAGES = 512
 const HTTP_STATUS_SERVICE_UNAVAILABLE = 503
 const ABORT_ERROR_NAME = 'AbortError'
 const DEFAULT_ABORT_MESSAGE = 'Telegram streaming edit aborted'
+const NOT_FOUND_INDEX = -1
 
 /**
  * Configuration options accepted by {@link TelegramEditThrottler}.
@@ -24,24 +25,36 @@ export interface TelegramEditThrottlerOptions {
   readonly now?: () => number
 }
 
+/** Callback invoking Telegram `editMessageText` with a batch-scoped abort signal. */
+export type TelegramEditExecutor = (signal: AbortSignal) => Promise<void>
+
 interface EditWaiter {
+  readonly signature: string
+  readonly executeEdit: TelegramEditExecutor
   readonly resolve: (isApplied: boolean) => void
   readonly reject: (error: unknown) => void
   readonly detachAbort: () => void
 }
 
 interface PendingEditBatch {
-  signature: string
-  executeEdit: () => Promise<void>
+  readonly waiters: EditWaiter[]
+}
+
+interface InFlightEditBatch {
+  readonly controller: AbortController
   readonly waiters: EditWaiter[]
 }
 
 interface MessageEditState {
   lastCommittedSignature: string | null
   lastEditAt: number
-  inFlightPromise: Promise<void> | null
+  inFlight: InFlightEditBatch | null
   pendingBatch: PendingEditBatch | null
   timer: ReturnType<typeof setTimeout> | null
+}
+
+function createAbortError(signal?: AbortSignal): unknown {
+  return signal?.reason ?? new DOMException(DEFAULT_ABORT_MESSAGE, ABORT_ERROR_NAME)
 }
 
 function createDisposedError(): Error {
@@ -114,49 +127,39 @@ export class TelegramEditThrottler {
   scheduleEdit(
     messageKey: string,
     signature: string,
-    executeEdit: () => Promise<void>,
+    executeEdit: TelegramEditExecutor,
     signal?: AbortSignal,
   ): Promise<boolean> {
     if (this.isDisposed) {
       return Promise.reject(createDisposedError())
     }
     if (signal?.aborted) {
-      return Promise.reject(
-        signal.reason ?? new DOMException(DEFAULT_ABORT_MESSAGE, ABORT_ERROR_NAME),
-      )
+      return Promise.reject(createAbortError(signal))
     }
 
     const state = this.getOrCreateState(messageKey)
-    if (
-      state.inFlightPromise === null &&
-      state.pendingBatch === null &&
-      state.lastCommittedSignature === signature
-    ) {
+    const isIdle = state.inFlight === null && state.pendingBatch === null
+    if (isIdle && state.lastCommittedSignature === signature) {
       return Promise.resolve(false)
     }
 
     const elapsedMs = this.now() - state.lastEditAt
-    if (
-      state.inFlightPromise === null &&
-      state.pendingBatch === null &&
-      elapsedMs >= this.minIntervalMs
-    ) {
-      return this.runImmediateEdit(messageKey, state, signature, executeEdit)
+    if (isIdle && elapsedMs >= this.minIntervalMs) {
+      return this.runImmediateEdit(messageKey, state, signature, executeEdit, signal)
     }
 
     return this.enqueueCoalescedEdit(messageKey, state, signature, executeEdit, signal)
   }
 
   /**
-   * Remove tracked state and cancel any pending edit timer for a deleted message.
+   * Remove tracked state and cancel any pending or in-flight edit for a deleted message.
    *
    * @param messageKey - Key returned by {@link buildTelegramMessageKey}.
    */
   evictMessage(messageKey: string): void {
     const state = this.states.get(messageKey)
     if (state === undefined) return
-    this.clearStateTimer(state)
-    this.rejectPendingWaiters(state, createDisposedError())
+    this.cancelStateBatches(state, createDisposedError())
     this.states.delete(messageKey)
   }
 
@@ -167,8 +170,7 @@ export class TelegramEditThrottler {
     this.isDisposed = true
     const error = createDisposedError()
     for (const state of this.states.values()) {
-      this.clearStateTimer(state)
-      this.rejectPendingWaiters(state, error)
+      this.cancelStateBatches(state, error)
     }
     this.states.clear()
   }
@@ -180,7 +182,7 @@ export class TelegramEditThrottler {
     const created: MessageEditState = {
       lastCommittedSignature: null,
       lastEditAt: Number.NEGATIVE_INFINITY,
-      inFlightPromise: null,
+      inFlight: null,
       pendingBatch: null,
       timer: null,
     }
@@ -191,66 +193,90 @@ export class TelegramEditThrottler {
   private evictOldestIfFull(): void {
     if (this.states.size < this.maxTrackedMessages) return
     for (const [key, state] of this.states) {
-      if (state.inFlightPromise === null && state.pendingBatch === null && state.timer === null) {
+      if (state.inFlight === null && state.pendingBatch === null && state.timer === null) {
         this.states.delete(key)
         return
       }
     }
   }
 
-  private async runImmediateEdit(
+  private createWaiter(
+    state: MessageEditState,
+    signature: string,
+    executeEdit: TelegramEditExecutor,
+    signal: AbortSignal | undefined,
+    resolve: (isApplied: boolean) => void,
+    reject: (error: unknown) => void,
+  ): EditWaiter {
+    const waiter: EditWaiter = {
+      signature,
+      executeEdit,
+      resolve,
+      reject,
+      detachAbort: () => {
+        signal?.removeEventListener('abort', onAbort)
+      },
+    }
+    const onAbort = (): void => {
+      this.handleWaiterAbort(state, waiter, signal)
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+    return waiter
+  }
+
+  private handleWaiterAbort(
+    state: MessageEditState,
+    waiter: EditWaiter,
+    signal: AbortSignal | undefined,
+  ): void {
+    const reason = createAbortError(signal)
+    const pendingIndex = state.pendingBatch?.waiters.indexOf(waiter) ?? NOT_FOUND_INDEX
+    if (state.pendingBatch !== null && pendingIndex >= 0) {
+      state.pendingBatch.waiters.splice(pendingIndex, 1)
+      if (state.pendingBatch.waiters.length === 0) {
+        state.pendingBatch = null
+        this.clearStateTimer(state)
+      }
+      waiter.reject(reason)
+      return
+    }
+    const inFlightIndex = state.inFlight?.waiters.indexOf(waiter) ?? NOT_FOUND_INDEX
+    if (state.inFlight !== null && inFlightIndex >= 0) {
+      state.inFlight.waiters.splice(inFlightIndex, 1)
+      // Cancel the shared in-flight request only once every awaiting caller has aborted.
+      if (state.inFlight.waiters.length === 0) {
+        state.inFlight.controller.abort(reason)
+      }
+      waiter.reject(reason)
+    }
+  }
+
+  private runImmediateEdit(
     messageKey: string,
     state: MessageEditState,
     signature: string,
-    executeEdit: () => Promise<void>,
+    executeEdit: TelegramEditExecutor,
+    signal?: AbortSignal,
   ): Promise<boolean> {
-    state.lastEditAt = this.now()
-    const task = executeEdit()
-    state.inFlightPromise = task.catch(() => undefined)
-    try {
-      await task
-      state.lastCommittedSignature = signature
-      return true
-    } finally {
-      state.lastEditAt = this.now()
-      state.inFlightPromise = null
-      this.schedulePendingFlushIfNeeded(messageKey, state)
-    }
+    return new Promise<boolean>((resolve, reject) => {
+      const waiter = this.createWaiter(state, signature, executeEdit, signal, resolve, reject)
+      this.executeInFlightBatch(messageKey, state, waiter, [waiter])
+    })
   }
 
   private enqueueCoalescedEdit(
     messageKey: string,
     state: MessageEditState,
     signature: string,
-    executeEdit: () => Promise<void>,
+    executeEdit: TelegramEditExecutor,
     signal?: AbortSignal,
   ): Promise<boolean> {
     if (state.pendingBatch === null) {
-      state.pendingBatch = { signature, executeEdit, waiters: [] }
-    } else {
-      state.pendingBatch.signature = signature
-      state.pendingBatch.executeEdit = executeEdit
+      state.pendingBatch = { waiters: [] }
     }
     const batch = state.pendingBatch
-
     const promise = new Promise<boolean>((resolve, reject) => {
-      const waiter: EditWaiter = {
-        resolve,
-        reject,
-        detachAbort: () => {
-          signal?.removeEventListener('abort', onAbort)
-        },
-      }
-      const onAbort = (): void => {
-        const index = batch.waiters.indexOf(waiter)
-        if (index >= 0) batch.waiters.splice(index, 1)
-        if (batch.waiters.length === 0 && state.pendingBatch === batch) {
-          state.pendingBatch = null
-          this.clearStateTimer(state)
-        }
-        reject(signal?.reason ?? new DOMException(DEFAULT_ABORT_MESSAGE, ABORT_ERROR_NAME))
-      }
-      signal?.addEventListener('abort', onAbort, { once: true })
+      const waiter = this.createWaiter(state, signature, executeEdit, signal, resolve, reject)
       batch.waiters.push(waiter)
     })
 
@@ -259,55 +285,100 @@ export class TelegramEditThrottler {
   }
 
   private schedulePendingFlushIfNeeded(messageKey: string, state: MessageEditState): void {
-    if (this.isDisposed || state.inFlightPromise !== null || state.pendingBatch === null) return
-    if (state.timer !== null) return
+    if (
+      this.isDisposed ||
+      state.inFlight !== null ||
+      state.pendingBatch === null ||
+      state.timer !== null
+    ) {
+      return
+    }
 
     const remainingMs = Math.max(0, this.minIntervalMs - (this.now() - state.lastEditAt))
     state.timer = setTimeout(() => {
       state.timer = null
-      void this.flushPendingBatch(messageKey, state)
+      this.flushPendingBatch(messageKey, state)
     }, remainingMs)
     state.timer.unref?.()
   }
 
-  private async flushPendingBatch(messageKey: string, state: MessageEditState): Promise<void> {
+  private flushPendingBatch(messageKey: string, state: MessageEditState): void {
     const batch = state.pendingBatch
     state.pendingBatch = null
-    if (batch === null || batch.waiters.length === 0) return
-
-    if (state.lastCommittedSignature === batch.signature) {
+    // Pick the newest remaining un-aborted waiter so an aborted trailing caller never poisons the batch.
+    const latestWaiter = batch?.waiters.at(-1)
+    if (batch === null || latestWaiter === undefined) return
+    if (state.lastCommittedSignature === latestWaiter.signature) {
       this.resolveWaiters(batch.waiters, false)
       return
     }
+    this.executeInFlightBatch(messageKey, state, latestWaiter, batch.waiters)
+  }
 
+  private executeInFlightBatch(
+    messageKey: string,
+    state: MessageEditState,
+    latestWaiter: EditWaiter,
+    waiters: EditWaiter[],
+  ): void {
+    const controller = new AbortController()
+    let task: Promise<void>
+    try {
+      task = latestWaiter.executeEdit(controller.signal)
+    } catch (error: unknown) {
+      this.rejectWaiters(waiters, error)
+      return
+    }
+    const inFlight: InFlightEditBatch = { controller, waiters }
+    state.inFlight = inFlight
     state.lastEditAt = this.now()
-    const task = batch.executeEdit()
-    state.inFlightPromise = task.catch(() => undefined)
+    void this.settleInFlightBatch(messageKey, state, inFlight, latestWaiter.signature, task)
+  }
+
+  private async settleInFlightBatch(
+    messageKey: string,
+    state: MessageEditState,
+    inFlight: InFlightEditBatch,
+    signature: string,
+    task: Promise<void>,
+  ): Promise<void> {
     try {
       await task
-      state.lastCommittedSignature = batch.signature
-      this.resolveWaiters(batch.waiters, true)
+      state.lastCommittedSignature = signature
+      this.resolveWaiters(inFlight.waiters, true)
     } catch (error: unknown) {
-      this.rejectWaiters(batch.waiters, error)
+      this.rejectWaiters(inFlight.waiters, error)
     } finally {
       state.lastEditAt = this.now()
-      state.inFlightPromise = null
+      state.inFlight = null
       this.schedulePendingFlushIfNeeded(messageKey, state)
     }
   }
 
-  private resolveWaiters(waiters: EditWaiter[], isApplied: boolean): void {
-    for (const waiter of waiters.splice(0, waiters.length)) {
-      waiter.detachAbort()
-      waiter.resolve(isApplied)
+  private cancelStateBatches(state: MessageEditState, error: unknown): void {
+    this.clearStateTimer(state)
+    this.rejectPendingWaiters(state, error)
+    if (state.inFlight !== null) {
+      const inFlight = state.inFlight
+      state.inFlight = null
+      inFlight.controller.abort(error)
+      this.rejectWaiters(inFlight.waiters, error)
     }
   }
 
-  private rejectWaiters(waiters: EditWaiter[], error: unknown): void {
+  private settleWaiters(waiters: EditWaiter[], settle: (waiter: EditWaiter) => void): void {
     for (const waiter of waiters.splice(0, waiters.length)) {
       waiter.detachAbort()
-      waiter.reject(error)
+      settle(waiter)
     }
+  }
+
+  private resolveWaiters(waiters: EditWaiter[], isApplied: boolean): void {
+    this.settleWaiters(waiters, (waiter) => waiter.resolve(isApplied))
+  }
+
+  private rejectWaiters(waiters: EditWaiter[], error: unknown): void {
+    this.settleWaiters(waiters, (waiter) => waiter.reject(error))
   }
 
   private rejectPendingWaiters(state: MessageEditState, error: unknown): void {

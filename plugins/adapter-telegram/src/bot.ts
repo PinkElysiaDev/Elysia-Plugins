@@ -62,7 +62,9 @@ const NUMERIC_CHAT_ID_PATTERN = /^-?\d{1,15}$/
 const POSITIVE_INT_ID_PATTERN = /^\d{1,15}$/
 const DATA_URI_PREFIX = 'data:'
 const CALLBACK_TOKEN_PREFIX = 'cb:'
+const CALLBACK_HASH_ALGORITHM = 'sha256'
 const CALLBACK_HASH_SLICE_LEN = 16
+const EDIT_SIGNATURE_DELIMITER = '\0'
 const MAX_CALLBACK_TOKENS = 1_024
 const MAX_ANSWERED_CALLBACKS = 512
 const MAX_CALLBACK_ANSWER_TEXT_LENGTH = 200
@@ -138,7 +140,7 @@ function buildEditSignature(
   htmlText: string,
   replyMarkup: TelegramInlineKeyboardMarkup | undefined,
 ): string {
-  return `${htmlText}\0${JSON.stringify(replyMarkup ?? null)}`
+  return `${htmlText}${EDIT_SIGNATURE_DELIMITER}${JSON.stringify(replyMarkup ?? null)}`
 }
 
 function formatMentionElementToHtml(element: Element<'at'>): string {
@@ -329,10 +331,10 @@ export class TelegramMessageEncoder extends MessageEncoder {
         })
         return
       case ElementType.FILE: {
-        const fileEl = element as Element<'file'>
-        await this.visitMedia('sendDocument', 'document', fileEl.attrs.src, {
-          filename: fileEl.attrs.filename,
-          mime: fileEl.attrs.mime ?? DEFAULT_FILE_MIME,
+        const fileElement = element as Element<'file'>
+        await this.visitMedia('sendDocument', 'document', fileElement.attrs.src, {
+          filename: fileElement.attrs.filename,
+          mime: fileElement.attrs.mime ?? DEFAULT_FILE_MIME,
         })
       }
     }
@@ -610,7 +612,7 @@ export class TelegramBot extends Bot implements TelegramNormalizerBotSeam {
     if (Buffer.byteLength(actionId, 'utf8') <= TELEGRAM_MAX_CALLBACK_DATA_BYTES) {
       return actionId
     }
-    const digest = createHash('sha256')
+    const digest = createHash(CALLBACK_HASH_ALGORITHM)
       .update(actionId, 'utf8')
       .digest('hex')
       .slice(0, CALLBACK_HASH_SLICE_LEN)
@@ -689,7 +691,11 @@ export class TelegramBot extends Bot implements TelegramNormalizerBotSeam {
     await this.editThrottler.scheduleEdit(
       messageKey,
       signature,
-      () => this.dispatchEditMessageText(target.channelId, numericMessageId, rendered, options),
+      (batchSignal) =>
+        this.dispatchEditMessageText(target.channelId, numericMessageId, rendered, {
+          ...options,
+          signal: batchSignal,
+        }),
       options?.signal,
     )
   }
@@ -805,11 +811,12 @@ export class TelegramBot extends Bot implements TelegramNormalizerBotSeam {
     options?: TelegramReplyInteractionOptions,
   ): Promise<void> {
     this.cancelCallbackAnswerFallback(interactionId)
-    if (!this.claimCallbackAnswer(interactionId)) return
-    const trimmed = content.trim()
+    if (this.answeredCallbackIds.has(interactionId)) return
+    this.recordAnsweredCallback(interactionId)
+    const trimmedContent = content.trim()
     const params: Record<string, unknown> = { callback_query_id: interactionId }
-    if (trimmed.length > 0) {
-      params.text = trimmed.slice(0, MAX_CALLBACK_ANSWER_TEXT_LENGTH)
+    if (trimmedContent.length > 0) {
+      params.text = trimmedContent.slice(0, MAX_CALLBACK_ANSWER_TEXT_LENGTH)
     }
     if (options?.shouldShowAlert === true) {
       params.show_alert = true
@@ -847,8 +854,8 @@ export class TelegramBot extends Bot implements TelegramNormalizerBotSeam {
    * @returns Current {@link Login} snapshot.
    */
   async getLogin(options?: CancellableOptions): Promise<Login> {
-    const me = await this.callTelegramApi<TelegramUser>('getMe', {}, options)
-    this.setUser(buildTelegramUser(me))
+    const botUser = await this.callTelegramApi<TelegramUser>('getMe', {}, options)
+    this.setUser(buildTelegramUser(botUser))
     return this.toLogin()
   }
 
@@ -930,7 +937,8 @@ export class TelegramBot extends Bot implements TelegramNormalizerBotSeam {
    */
   async answerCallbackQueryIfPending(callbackQueryId: string, signal?: AbortSignal): Promise<void> {
     this.cancelCallbackAnswerFallback(callbackQueryId)
-    if (this.isDisposed || signal?.aborted || !this.claimCallbackAnswer(callbackQueryId)) return
+    if (this.isDisposed || signal?.aborted || this.answeredCallbackIds.has(callbackQueryId)) return
+    this.recordAnsweredCallback(callbackQueryId)
     try {
       await this.callTelegramApi(
         'answerCallbackQuery',
@@ -986,13 +994,11 @@ export class TelegramBot extends Bot implements TelegramNormalizerBotSeam {
     this.callbackActionByToken.set(token, actionId)
   }
 
-  private claimCallbackAnswer(callbackQueryId: string): boolean {
-    if (this.answeredCallbackIds.has(callbackQueryId)) return false
+  private recordAnsweredCallback(callbackQueryId: string): void {
     if (this.answeredCallbackIds.size >= MAX_ANSWERED_CALLBACKS) {
       const oldestId = this.answeredCallbackIds.values().next().value
       if (oldestId !== undefined) this.answeredCallbackIds.delete(oldestId)
     }
     this.answeredCallbackIds.add(callbackQueryId)
-    return true
   }
 }

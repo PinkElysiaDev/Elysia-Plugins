@@ -4,6 +4,7 @@
  * 5-minute replay ring buffer, and serving DNS-pinned SSRF-hardened `GET /v1/proxy/:url`.
  */
 
+import { randomUUID } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import type { Duplex } from 'node:stream'
@@ -114,6 +115,19 @@ const HTTP_STATUS_SERVICE_UNAVAILABLE = 503
 const HTTP_UPGRADE_BAD_REQUEST = 'HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n'
 const HTTP_UPGRADE_NOT_FOUND = 'HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n'
 const WS_CLOSE_INTERNAL_ERROR = 1011
+const HEADER_NOSNIFF = 'nosniff'
+const ENCODED_QUERY_DELIMITER_PATTERN = /%3f/i
+
+const SatoriHttpErrorCode = {
+  INVALID_URL: 'SATORI_INVALID_URL',
+  NOT_FOUND: 'SATORI_NOT_FOUND',
+  METHOD_NOT_ALLOWED: 'SATORI_METHOD_NOT_ALLOWED',
+  UNAUTHORIZED: 'SATORI_UNAUTHORIZED',
+  METHOD_NOT_FOUND: 'SATORI_METHOD_NOT_FOUND',
+  INVALID_HEADERS: 'SATORI_INVALID_HEADERS',
+  UNSUPPORTED_MEDIA_TYPE: 'SATORI_UNSUPPORTED_MEDIA_TYPE',
+  INVALID_PROXY_URL: 'SATORI_INVALID_PROXY_URL',
+} as const
 
 type DirectHandledMethodName =
   | 'login.get'
@@ -249,24 +263,32 @@ export class SatoriEventRingBuffer {
   private readonly replayWindowMs: number
   private readonly maxBufferedEvents: number
   private readonly now: () => number
+  private readonly streamIdValue: string
   private readonly entries: BufferedSatoriEvent[] = []
   private sequence = 0
 
   /**
    * Construct a {@link SatoriEventRingBuffer}.
    *
-   * @param options - Retention window, max capacity, and optional injectable clock.
+   * @param options - Retention window, max capacity, optional stream identifier, and clock.
    */
   constructor(
     options: {
       readonly replayWindowMs?: number
       readonly maxBufferedEvents?: number
       readonly now?: () => number
+      readonly streamId?: string
     } = {},
   ) {
     this.replayWindowMs = options.replayWindowMs ?? DEFAULT_SATORI_REPLAY_WINDOW_MS
     this.maxBufferedEvents = options.maxBufferedEvents ?? DEFAULT_SATORI_MAX_BUFFERED_EVENTS
     this.now = options.now ?? (() => Date.now())
+    this.streamIdValue = options.streamId ?? randomUUID()
+  }
+
+  /** Unique identifier representing this monotonic sequence stream instance. */
+  get streamId(): string {
+    return this.streamIdValue
   }
 
   /** Latest monotonic sequence number assigned (`0` before any event is recorded). */
@@ -298,14 +320,23 @@ export class SatoriEventRingBuffer {
    * Collect all retained events strictly newer than `lastSn` in ascending `sn` order.
    *
    * Reports `isGapDetected: true` with an empty event list when `lastSn` has fallen
-   * outside the retention window or capacity bound.
+   * outside the retention window or capacity bound. When `lastSn` is ahead of this
+   * server's monotonic counter (client reconnected after a server restart), reports
+   * `isGapDetected: true` alongside all currently buffered events so the new stream
+   * can be delivered without silent drops.
    *
    * @param lastSn - Last sequence number processed by the reconnecting client.
    * @returns Ordered {@link SatoriReplayResult}.
    */
   replayAfter(lastSn: number): SatoriReplayResult {
     this.pruneExpired()
-    if (lastSn >= this.sequence) {
+    if (lastSn > this.sequence) {
+      return Object.freeze({
+        events: Object.freeze(this.entries.map((entry) => entry.event)),
+        isGapDetected: true,
+      })
+    }
+    if (lastSn === this.sequence) {
       return Object.freeze({ events: Object.freeze([]), isGapDetected: false })
     }
     const oldest = this.entries[0]
@@ -348,6 +379,19 @@ function readSingleNodeHeader(request: IncomingMessage, name: string): string | 
   return undefined
 }
 
+function buildBinaryReply(contentType: string, bytes: Uint8Array): SatoriHttpReply {
+  const payload = Buffer.from(bytes)
+  return {
+    statusCode: HTTP_STATUS_OK,
+    headers: {
+      'content-type': contentType,
+      'content-length': String(payload.byteLength),
+      'x-content-type-options': HEADER_NOSNIFF,
+    },
+    body: payload,
+  }
+}
+
 function buildJsonReply(statusCode: number, body: unknown): SatoriHttpReply {
   const payload = Buffer.from(JSON.stringify(body), 'utf8')
   return {
@@ -355,7 +399,7 @@ function buildJsonReply(statusCode: number, body: unknown): SatoriHttpReply {
     headers: {
       'content-type': JSON_CONTENT_TYPE,
       'content-length': String(payload.byteLength),
-      'x-content-type-options': 'nosniff',
+      'x-content-type-options': HEADER_NOSNIFF,
     },
     body: payload,
   }
@@ -363,6 +407,21 @@ function buildJsonReply(statusCode: number, body: unknown): SatoriHttpReply {
 
 function buildErrorReply(statusCode: number, code: string, message: string): SatoriHttpReply {
   return buildJsonReply(statusCode, { code, message })
+}
+
+function buildUpstreamStatusErrorReply(status: number): SatoriHttpReply {
+  return buildErrorReply(
+    HTTP_STATUS_BAD_GATEWAY,
+    ProtocolErrorCode.UPSTREAM_FAILED,
+    `Upstream media server returned HTTP ${status}`,
+  )
+}
+
+function clearIdentifyTimer(session: SatoriWsClientSession): void {
+  if (session.identifyTimer !== null) {
+    clearTimeout(session.identifyTimer)
+    session.identifyTimer = null
+  }
 }
 
 function writeReplyToNodeResponse(response: ServerResponse, reply: SatoriHttpReply): void {
@@ -446,29 +505,46 @@ function readNodeRequestBodyWithLimit(request: IncomingMessage, maxBytes: number
   })
 }
 
-async function readWebRequestBodyWithLimit(request: Request, maxBytes: number): Promise<Buffer> {
-  const declaredLength = Number(request.headers.get('content-length') ?? '0')
-  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
-    throw createBodyTooLargeError(maxBytes)
-  }
-  if (request.body === null) return Buffer.alloc(0)
-  const reader = request.body.getReader()
+async function readReadableStreamWithLimit(
+  stream: ReadableStream<Uint8Array>,
+  maxBytes: number,
+  cancelReason: string,
+  createLimitError: () => Error,
+  signal?: AbortSignal,
+): Promise<{ readonly chunks: readonly Uint8Array[]; readonly totalBytes: number }> {
+  const reader = stream.getReader()
   const chunks: Uint8Array[] = []
   let totalBytes = 0
   try {
     while (true) {
+      signal?.throwIfAborted()
       const { done, value } = await reader.read()
       if (done) break
       totalBytes += value.byteLength
       if (totalBytes > maxBytes) {
-        await reader.cancel('request body size limit exceeded')
-        throw createBodyTooLargeError(maxBytes)
+        await reader.cancel(cancelReason)
+        throw createLimitError()
       }
       chunks.push(value)
     }
   } finally {
     reader.releaseLock()
   }
+  return { chunks, totalBytes }
+}
+
+async function readWebRequestBodyWithLimit(request: Request, maxBytes: number): Promise<Buffer> {
+  const declaredLength = Number(request.headers.get('content-length') ?? '0')
+  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+    throw createBodyTooLargeError(maxBytes)
+  }
+  if (request.body === null) return Buffer.alloc(0)
+  const { chunks, totalBytes } = await readReadableStreamWithLimit(
+    request.body,
+    maxBytes,
+    'request body size limit exceeded',
+    () => createBodyTooLargeError(maxBytes),
+  )
   return Buffer.concat(chunks, totalBytes)
 }
 
@@ -523,14 +599,23 @@ function readOptionalNumberParam(
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined
 }
 
-function readRequiredOneOfStringParam(
+function readOptionalOneOfStringParam(
   params: Readonly<Record<string, unknown>>,
   keys: readonly string[],
-): string {
+): string | undefined {
   for (const key of keys) {
     const value = readOptionalStringParam(params, key)
     if (value !== undefined) return value
   }
+  return undefined
+}
+
+function readRequiredOneOfStringParam(
+  params: Readonly<Record<string, unknown>>,
+  keys: readonly string[],
+): string {
+  const value = readOptionalOneOfStringParam(params, keys)
+  if (value !== undefined) return value
   throw createProtocolError({
     code: ProtocolErrorCode.INVALID_TARGET,
     message: `Missing required string parameter (${keys.join(' or ')})`,
@@ -587,11 +672,10 @@ function buildChannelCreateArgs(
   params: Readonly<Record<string, unknown>>,
   signal: AbortSignal,
 ): readonly unknown[] {
-  const data = isPlainRecord(params.data) ? params.data : {}
+  const channelData = isPlainRecord(params.data) ? params.data : {}
   const parentId =
-    readOptionalStringParam(params, 'channel_id') ??
-    readOptionalStringParam(params, 'parent_id') ??
-    readOptionalStringParam(data, 'parent_id') ??
+    readOptionalOneOfStringParam(params, ['channel_id', 'parent_id']) ??
+    readOptionalStringParam(channelData, 'parent_id') ??
     readOptionalStringParam(params, 'guild_id')
   if (parentId === undefined) {
     throw createProtocolError({
@@ -600,7 +684,8 @@ function buildChannelCreateArgs(
       httpStatus: HTTP_STATUS_BAD_REQUEST,
     })
   }
-  const name = readOptionalStringParam(data, 'name') ?? readOptionalStringParam(params, 'name')
+  const name =
+    readOptionalStringParam(channelData, 'name') ?? readOptionalStringParam(params, 'name')
   if (name === undefined) {
     throw createProtocolError({
       code: ProtocolErrorCode.INVALID_TARGET,
@@ -609,8 +694,9 @@ function buildChannelCreateArgs(
     })
   }
   const messageId =
-    readOptionalStringParam(params, 'message_id') ?? readOptionalStringParam(data, 'message_id')
-  const rawType = data.type ?? params.type
+    readOptionalStringParam(params, 'message_id') ??
+    readOptionalStringParam(channelData, 'message_id')
+  const rawType = channelData.type ?? params.type
   const type =
     typeof rawType === 'number' || typeof rawType === 'string'
       ? satoriChannelTypeToElysia(rawType)
@@ -629,10 +715,10 @@ function buildChannelCreateArgs(
 function buildChannelUpdateData(
   params: Readonly<Record<string, unknown>>,
 ): Readonly<Record<string, unknown>> {
-  const data = isPlainRecord(params.data) ? params.data : params
-  const name = readOptionalStringParam(data, 'name')
-  const topic = readOptionalStringParam(data, 'topic')
-  const parentId = readOptionalStringParam(data, 'parent_id')
+  const updatePayload = isPlainRecord(params.data) ? params.data : params
+  const name = readOptionalStringParam(updatePayload, 'name')
+  const topic = readOptionalStringParam(updatePayload, 'topic')
+  const parentId = readOptionalStringParam(updatePayload, 'parent_id')
   return {
     ...(name !== undefined ? { name } : {}),
     ...(topic !== undefined ? { topic } : {}),
@@ -653,8 +739,7 @@ function buildInteractionReplyOptions(
   params: Readonly<Record<string, unknown>>,
   signal: AbortSignal,
 ): Readonly<Record<string, unknown>> {
-  const interactionToken =
-    readOptionalStringParam(params, 'interaction_token') ?? readOptionalStringParam(params, 'token')
+  const interactionToken = readOptionalOneOfStringParam(params, ['interaction_token', 'token'])
   const toastType = readOptionalStringParam(params, 'toast_type')
   const isEphemeral = params.ephemeral === true || params.is_ephemeral === true
   const shouldShowAlert = params.show_alert === true || params.should_show_alert === true
@@ -675,19 +760,16 @@ function buildInteractionUpdateArgs(
 ): readonly unknown[] {
   const content = typeof params.content === 'string' ? params.content : ''
   const elements = parseSatoriXmlToElements(content)
-  const interactionId =
-    readOptionalStringParam(params, 'interaction_id') ?? readOptionalStringParam(params, 'id')
+  const interactionId = readOptionalOneOfStringParam(params, ['interaction_id', 'id'])
   const hasChannelTarget =
     readOptionalStringParam(params, 'channel_id') !== undefined &&
     readOptionalStringParam(params, 'message_id') !== undefined
-  const prefersInteractionId =
+  const shouldUseInteractionId =
     interactionId !== undefined &&
     (!hasChannelTarget || methodFn.length <= INTERACTION_TWO_ARG_ARITY)
 
-  if (prefersInteractionId) {
-    const interactionToken =
-      readOptionalStringParam(params, 'interaction_token') ??
-      readOptionalStringParam(params, 'token')
+  if (shouldUseInteractionId) {
+    const interactionToken = readOptionalOneOfStringParam(params, ['interaction_token', 'token'])
     return [
       interactionId,
       elements,
@@ -739,19 +821,19 @@ function normalizeSatoriMemberOutput(output: unknown): unknown {
 
 function normalizeSatoriPageOutput(
   output: unknown,
-  itemMapper: (item: unknown) => unknown,
+  mapEntry: (entry: unknown) => unknown,
 ): unknown {
   if (Array.isArray(output)) {
-    return { data: output.map(itemMapper) }
+    return { data: output.map(mapEntry) }
   }
   if (!isPlainRecord(output)) return output ?? { data: [] }
   if (Array.isArray(output.data)) {
     const next = typeof output.next === 'string' ? output.next : undefined
-    return { data: output.data.map(itemMapper), ...(next !== undefined ? { next } : {}) }
+    return { data: output.data.map(mapEntry), ...(next !== undefined ? { next } : {}) }
   }
   if (Array.isArray(output.items)) {
     const next = typeof output.nextCursor === 'string' ? output.nextCursor : undefined
-    return { data: output.items.map(itemMapper), ...(next !== undefined ? { next } : {}) }
+    return { data: output.items.map(mapEntry), ...(next !== undefined ? { next } : {}) }
   }
   return output
 }
@@ -872,7 +954,7 @@ const DYNAMIC_METHOD_ADAPTERS: Readonly<Record<DynamicProtocolMethodName, Dynami
       readRequiredStringParam(params, 'guild_id'),
       buildCursorOptions(params, signal),
     ],
-    normalizeResult: (output) => normalizeSatoriPageOutput(output, (item) => item),
+    normalizeResult: (output) => normalizeSatoriPageOutput(output, (role) => role),
   },
   'guild.role.set': {
     buildArgs: (_bot, params, signal) => [
@@ -907,7 +989,7 @@ const DYNAMIC_METHOD_ADAPTERS: Readonly<Record<DynamicProtocolMethodName, Dynami
       return [
         buildTargetFromParams(bot.platform, bot.botId, params),
         readRequiredStringParam(params, 'message_id'),
-        readOptionalStringParam(params, 'emoji') ?? readOptionalStringParam(params, 'reaction_id'),
+        readOptionalOneOfStringParam(params, ['emoji', 'reaction_id']),
         { signal, ...(userId !== undefined ? { userId } : {}) },
       ]
     },
@@ -1010,24 +1092,13 @@ async function readProxyResponseBytes(
     if (bytes.byteLength > maxBytes) throw createProxyTooLargeError(maxBytes)
     return bytes
   }
-  const reader = upstream.body.getReader()
-  const chunks: Uint8Array[] = []
-  let totalBytes = 0
-  try {
-    while (true) {
-      signal.throwIfAborted()
-      const { done, value } = await reader.read()
-      if (done) break
-      totalBytes += value.byteLength
-      if (totalBytes > maxBytes) {
-        await reader.cancel('proxy response size limit exceeded')
-        throw createProxyTooLargeError(maxBytes)
-      }
-      chunks.push(value)
-    }
-  } finally {
-    reader.releaseLock()
-  }
+  const { chunks, totalBytes } = await readReadableStreamWithLimit(
+    upstream.body,
+    maxBytes,
+    'proxy response size limit exceeded',
+    () => createProxyTooLargeError(maxBytes),
+    signal,
+  )
   return mergeByteChunks(chunks, totalBytes)
 }
 
@@ -1183,8 +1254,7 @@ export class SatoriServer {
    * @param signal - Optional external lifecycle abort signal.
    */
   async start(signal?: AbortSignal): Promise<void> {
-    if (signal?.aborted) return
-    if (this.httpServer !== null || this.wss !== null) return
+    if (signal?.aborted || this.httpServer !== null || this.wss !== null) return
     this.initializeRuntimeState(signal)
 
     const wss = new WebSocketServer({ noServer: true })
@@ -1215,8 +1285,7 @@ export class SatoriServer {
    * @param signal - Optional external lifecycle abort signal.
    */
   async startAttached(signal?: AbortSignal): Promise<void> {
-    if (signal?.aborted) return
-    if (this.wss !== null) return
+    if (signal?.aborted || this.wss !== null) return
     this.initializeRuntimeState(signal)
     this.wss = new WebSocketServer({ noServer: true })
     this.activateSubscriptions(signal)
@@ -1508,8 +1577,7 @@ export class SatoriServer {
       }
     })
     socket.on('close', () => {
-      if (session.identifyTimer !== null) clearTimeout(session.identifyTimer)
-      session.identifyTimer = null
+      clearIdentifyTimer(session)
       this.clients.delete(session)
     })
     socket.on('error', () => {
@@ -1552,10 +1620,7 @@ export class SatoriServer {
       this.closeClientSession(session, SatoriCloseCode.UNAUTHORIZED, 'unauthorized')
       return
     }
-    if (session.identifyTimer !== null) {
-      clearTimeout(session.identifyTimer)
-      session.identifyTimer = null
-    }
+    clearIdentifyTimer(session)
 
     const safeProxyUrls = this.collectSafeAdvertisedProxyUrls()
     const logins = this.ctx.protocol
@@ -1566,6 +1631,7 @@ export class SatoriServer {
       logins,
       proxy_urls: safeProxyUrls,
       proxyUrls: safeProxyUrls,
+      stream_id: this.ringBuffer.streamId,
     }
     session.isAuthenticated = true
     this.sendWsFrame(session, { op: SatoriOpcode.READY, body: readyBody })
@@ -1583,10 +1649,14 @@ export class SatoriServer {
         .logger(LOGGER_SCOPE)
         .warn(
           { requestedSn, latestSn: this.ringBuffer.latestSn },
-          'requested Satori sn fell outside replay window; delivering READY snapshot only',
+          replay.events.length > 0
+            ? 'requested Satori sn exceeds current server sequence; replaying new stream events'
+            : 'requested Satori sn fell outside replay window; delivering READY snapshot only',
         )
-      session.lastSentSn = this.ringBuffer.latestSn
-      return
+      if (replay.events.length === 0) {
+        session.lastSentSn = this.ringBuffer.latestSn
+        return
+      }
     }
     for (const missedEvent of replay.events) {
       if (session.socket.readyState !== WebSocket.OPEN) return
@@ -1598,8 +1668,13 @@ export class SatoriServer {
 
   private broadcastEvent(event: SatoriEvent): void {
     for (const session of [...this.clients]) {
-      if (!session.isAuthenticated || session.socket.readyState !== WebSocket.OPEN) continue
-      if (event.sn <= session.lastSentSn) continue
+      if (
+        !session.isAuthenticated ||
+        session.socket.readyState !== WebSocket.OPEN ||
+        event.sn <= session.lastSentSn
+      ) {
+        continue
+      }
       if (session.socket.bufferedAmount > this.maxWsBufferedBytes) {
         this.closeClientSession(session, SatoriCloseCode.SLOW_CONSUMER, 'slow consumer')
         continue
@@ -1615,10 +1690,7 @@ export class SatoriServer {
   }
 
   private closeClientSession(session: SatoriWsClientSession, code: number, reason: string): void {
-    if (session.identifyTimer !== null) {
-      clearTimeout(session.identifyTimer)
-      session.identifyTimer = null
-    }
+    clearIdentifyTimer(session)
     this.clients.delete(session)
     if (session.socket.readyState === WebSocket.OPEN) {
       try {
@@ -1652,13 +1724,18 @@ export class SatoriServer {
   private async processHttpRequest(request: SatoriInboundHttpRequest): Promise<SatoriHttpReply> {
     const parsedUrl = parseRequestUrlSafely(request.url)
     if (parsedUrl === null) {
-      return buildErrorReply(HTTP_STATUS_BAD_REQUEST, 'SATORI_INVALID_URL', 'Malformed request URL')
+      return buildErrorReply(
+        HTTP_STATUS_BAD_REQUEST,
+        SatoriHttpErrorCode.INVALID_URL,
+        'Malformed request URL',
+      )
     }
     const pathname = parsedUrl.pathname
     const proxyPrefix = `${this.basePath}${V1_PROXY_PREFIX}`
     if (pathname.startsWith(proxyPrefix)) {
       const rawEncoded = pathname.slice(proxyPrefix.length)
-      const hasRawQuery = parsedUrl.search.length > 0 && !/%3f/i.test(rawEncoded)
+      const hasRawQuery =
+        parsedUrl.search.length > 0 && !ENCODED_QUERY_DELIMITER_PATTERN.test(rawEncoded)
       const targetSegment = hasRawQuery ? `${rawEncoded}${parsedUrl.search}` : rawEncoded
       return this.handleProxyRequest(request, targetSegment)
     }
@@ -1666,7 +1743,7 @@ export class SatoriServer {
     if (pathname.startsWith(apiPrefix)) {
       return this.handleMethodRequest(request, pathname.slice(apiPrefix.length))
     }
-    return buildErrorReply(HTTP_STATUS_NOT_FOUND, 'SATORI_NOT_FOUND', 'Route not found')
+    return buildErrorReply(HTTP_STATUS_NOT_FOUND, SatoriHttpErrorCode.NOT_FOUND, 'Route not found')
   }
 
   private async handleMethodRequest(
@@ -1676,24 +1753,32 @@ export class SatoriServer {
     if (request.method !== 'POST') {
       return buildErrorReply(
         HTTP_STATUS_METHOD_NOT_ALLOWED,
-        'SATORI_METHOD_NOT_ALLOWED',
+        SatoriHttpErrorCode.METHOD_NOT_ALLOWED,
         'Satori API endpoints require HTTP POST',
       )
     }
     const token = extractRequestAuthToken(request.getHeader)
     if (!this.isTokenAuthorized(token)) {
-      return buildErrorReply(HTTP_STATUS_UNAUTHORIZED, 'SATORI_UNAUTHORIZED', 'Unauthorized')
+      return buildErrorReply(
+        HTTP_STATUS_UNAUTHORIZED,
+        SatoriHttpErrorCode.UNAUTHORIZED,
+        'Unauthorized',
+      )
     }
     if (!isProtocolMethodName(methodName)) {
       return buildErrorReply(
         HTTP_STATUS_NOT_FOUND,
-        'SATORI_METHOD_NOT_FOUND',
+        SatoriHttpErrorCode.METHOD_NOT_FOUND,
         `Unknown Satori protocol method "${methodName}"`,
       )
     }
     const botHeaders = resolveBotRoutingHeaders(request.getHeader)
     if (typeof botHeaders === 'string') {
-      return buildErrorReply(HTTP_STATUS_BAD_REQUEST, 'SATORI_INVALID_HEADERS', botHeaders)
+      return buildErrorReply(
+        HTTP_STATUS_BAD_REQUEST,
+        SatoriHttpErrorCode.INVALID_HEADERS,
+        botHeaders,
+      )
     }
     return this.executeAuthorizedMethod(request, methodName, botHeaders)
   }
@@ -1712,7 +1797,7 @@ export class SatoriServer {
     if (!isAllowedType) {
       return buildErrorReply(
         HTTP_STATUS_UNSUPPORTED_MEDIA_TYPE,
-        'SATORI_UNSUPPORTED_MEDIA_TYPE',
+        SatoriHttpErrorCode.UNSUPPORTED_MEDIA_TYPE,
         spec.multipart === true
           ? 'Expected multipart/form-data or application/json Content-Type'
           : 'Expected application/json Content-Type',
@@ -1818,11 +1903,11 @@ export class SatoriServer {
     const elements = parseSatoriXmlToElements(params.content)
     const quoteMessageId = readOptionalStringParam(params, 'quote_id')
     const sentMessages = await bot.createMessage(target, elements, { signal, quoteMessageId })
-    return sentMessages.map((msg) => {
-      const wire = elysiaMessageToSatoriMessage(msg)
+    return sentMessages.map((sentMessage) => {
+      const wire = elysiaMessageToSatoriMessage(sentMessage)
       return {
         ...wire,
-        content: msg.elements.length > 0 ? wire.content : params.content,
+        content: sentMessage.elements.length > 0 ? wire.content : params.content,
       }
     })
   }
@@ -1894,13 +1979,17 @@ export class SatoriServer {
     if (request.method !== 'GET') {
       return buildErrorReply(
         HTTP_STATUS_METHOD_NOT_ALLOWED,
-        'SATORI_METHOD_NOT_ALLOWED',
+        SatoriHttpErrorCode.METHOD_NOT_ALLOWED,
         'Proxy endpoint requires HTTP GET',
       )
     }
     const token = extractRequestAuthToken(request.getHeader)
     if (!this.isTokenAuthorized(token)) {
-      return buildErrorReply(HTTP_STATUS_UNAUTHORIZED, 'SATORI_UNAUTHORIZED', 'Unauthorized')
+      return buildErrorReply(
+        HTTP_STATUS_UNAUTHORIZED,
+        SatoriHttpErrorCode.UNAUTHORIZED,
+        'Unauthorized',
+      )
     }
     let decodedUrl: string
     try {
@@ -1908,7 +1997,7 @@ export class SatoriServer {
     } catch {
       return buildErrorReply(
         HTTP_STATUS_BAD_REQUEST,
-        'SATORI_INVALID_PROXY_URL',
+        SatoriHttpErrorCode.INVALID_PROXY_URL,
         'Malformed percent-encoding in proxy URL',
       )
     }
@@ -1945,23 +2034,11 @@ export class SatoriServer {
     }
     if (!upstream.ok) {
       await upstream.body?.cancel()
-      return buildErrorReply(
-        HTTP_STATUS_BAD_GATEWAY,
-        ProtocolErrorCode.UPSTREAM_FAILED,
-        `Upstream media server returned HTTP ${upstream.status}`,
-      )
+      return buildUpstreamStatusErrorReply(upstream.status)
     }
     const bytes = await readProxyResponseBytes(upstream, this.maxProxyBytes, signal)
     const contentType = upstream.headers.get('content-type') || DEFAULT_BINARY_MIME
-    return {
-      statusCode: HTTP_STATUS_OK,
-      headers: {
-        'content-type': contentType,
-        'content-length': String(bytes.byteLength),
-        'x-content-type-options': 'nosniff',
-      },
-      body: Buffer.from(bytes),
-    }
+    return buildBinaryReply(contentType, bytes)
   }
 
   private async executeProxyFetch(decodedUrl: string): Promise<SatoriHttpReply> {
@@ -1979,22 +2056,10 @@ export class SatoriServer {
         signal,
       })
       if (pinned.status < HTTP_STATUS_OK || pinned.status >= HTTP_STATUS_REDIRECT_MIN) {
-        return buildErrorReply(
-          HTTP_STATUS_BAD_GATEWAY,
-          ProtocolErrorCode.UPSTREAM_FAILED,
-          `Upstream media server returned HTTP ${pinned.status}`,
-        )
+        return buildUpstreamStatusErrorReply(pinned.status)
       }
       const contentType = pinned.headers['content-type'] || DEFAULT_BINARY_MIME
-      return {
-        statusCode: HTTP_STATUS_OK,
-        headers: {
-          'content-type': contentType,
-          'content-length': String(pinned.body.byteLength),
-          'x-content-type-options': 'nosniff',
-        },
-        body: Buffer.from(pinned.body),
-      }
+      return buildBinaryReply(contentType, pinned.body)
     } catch (error: unknown) {
       return this.buildDispatchErrorReply(error)
     }

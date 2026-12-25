@@ -39,6 +39,7 @@ import {
 const MAX_BUTTONS_PER_ROW = 5
 const MEBIBYTE = 1024 * 1024
 const INITIAL_PASSIVE_MSG_SEQ = 1
+const NO_KEYBOARD_TARGET_INDEX = -1
 const ERR_CODE_MSG_SEQ_DUPLICATE = 40054005
 const ERR_CODE_EXPIRED_PASSIVE_REPLY = 40034005
 const ERR_CODE_ACTIVE_IMAGE_DENIED_A = 40034102
@@ -79,6 +80,11 @@ interface PendingMediaItem {
   readonly filename?: string
   readonly mime?: string
 }
+
+type V2Segment =
+  | { readonly kind: 'text'; readonly content: string; readonly shouldUseMarkdown: boolean }
+  | { readonly kind: 'card'; readonly card: QQCardBody }
+  | { readonly kind: 'media'; readonly mediaItem: PendingMediaItem }
 
 interface RawOverridePayload {
   readonly ark?: QQArkBody
@@ -154,6 +160,16 @@ function buildQQKeyboardButton(element: Element<'button'>): QQKeyboardButton {
   }
 }
 
+function findLastV2KeyboardTargetIndex(segments: readonly V2Segment[]): number {
+  for (let index = segments.length - 1; index >= 0; index -= 1) {
+    const segment = segments[index]
+    if (segment?.kind === 'text' || segment?.kind === 'card') {
+      return index
+    }
+  }
+  return NO_KEYBOARD_TARGET_INDEX
+}
+
 function applyPassiveReplyFields(
   body: QQOutboundV2Message,
   passive: QQPassiveReplyToken,
@@ -180,12 +196,21 @@ export class QQMessageEncoder extends MessageEncoder {
   private readonly textParts: string[] = []
   private readonly buttons: QQKeyboardButton[] = []
   private readonly mediaItems: PendingMediaItem[] = []
+  private readonly v2Segments: V2Segment[] = []
   private readonly uploadedInlineImageIds: string[] = []
   private shouldUseMarkdown = false
+  private hasV2Card = false
   private quoteMessageId: string | undefined
-  private cardPayload: QQCardBody | undefined
   private rawOverride: RawOverridePayload | undefined
 
+  /**
+   * Construct a {@link QQMessageEncoder} bound to a target QQ conversation.
+   *
+   * @param bot - Owning {@link Bot} instance.
+   * @param host - QQ adapter host providing config, API client, and reply/reference caches.
+   * @param target - Destination {@link ChannelTarget}.
+   * @param options - Optional outbound send options.
+   */
   constructor(bot: Bot, host: QQEncoderHost, target: ChannelTarget, options?: SendOptions) {
     super(bot, target, options)
     this.host = host
@@ -246,11 +271,28 @@ export class QQMessageEncoder extends MessageEncoder {
     }
   }
 
+  private pushMediaItem(mediaItem: PendingMediaItem): void {
+    this.mediaItems.push(mediaItem)
+    if (this.isV2Surface) {
+      this.commitCurrentV2TextSegment()
+      this.v2Segments.push({ kind: 'media', mediaItem })
+    }
+  }
+
+  private commitCurrentV2TextSegment(): void {
+    const content = this.textParts.join('')
+    const shouldUseMarkdown = this.shouldUseMarkdown
+    this.textParts.length = 0
+    this.shouldUseMarkdown = false
+    if (content.length === 0) return
+    this.v2Segments.push({ kind: 'text', content, shouldUseMarkdown })
+  }
+
   private visitMediaElement(element: Element): void {
     switch (element.type) {
       case ElementType.IMAGE: {
         const imageElement = element as Element<'image'>
-        this.mediaItems.push({
+        this.pushMediaItem({
           fileType: QQMediaFileType.IMAGE,
           src: imageElement.attrs.src,
           mime: imageElement.attrs.mime,
@@ -259,7 +301,7 @@ export class QQMessageEncoder extends MessageEncoder {
       }
       case ElementType.VIDEO: {
         const videoElement = element as Element<'video'>
-        this.mediaItems.push({
+        this.pushMediaItem({
           fileType: QQMediaFileType.VIDEO,
           src: videoElement.attrs.src,
           mime: videoElement.attrs.mime,
@@ -268,7 +310,7 @@ export class QQMessageEncoder extends MessageEncoder {
       }
       case ElementType.AUDIO: {
         const audioElement = element as Element<'audio'>
-        this.mediaItems.push({
+        this.pushMediaItem({
           fileType: QQMediaFileType.AUDIO,
           src: audioElement.attrs.src,
           filename: audioElement.attrs.title,
@@ -278,7 +320,7 @@ export class QQMessageEncoder extends MessageEncoder {
       }
       case ElementType.FILE: {
         const fileElement = element as Element<'file'>
-        this.mediaItems.push({
+        this.pushMediaItem({
           fileType: QQMediaFileType.FILE,
           src: fileElement.attrs.src,
           filename: fileElement.attrs.filename,
@@ -308,29 +350,51 @@ export class QQMessageEncoder extends MessageEncoder {
   }
 
   private async visitCard(element: Element<'card'>): Promise<void> {
+    if (this.isV2Surface) {
+      this.commitCurrentV2TextSegment()
+    }
+    const summary = await this.collectCardChildSummary(element.children)
+    if (this.isV2Surface) {
+      this.commitV2CardSegment(element, summary)
+      return
+    }
+    this.appendV1CardText(element, summary)
+  }
+
+  private async collectCardChildSummary(children: readonly Element[]): Promise<string> {
     const childTextParts: string[] = []
-    for (const child of element.children) {
+    for (const child of children) {
       if (child.type === ElementType.BUTTON) {
         this.buttons.push(buildQQKeyboardButton(child as Element<'button'>))
       } else if (child.type === ElementType.TEXT) {
         childTextParts.push((child as Element<'text'>).attrs.content)
       } else if (child.type === ElementType.MARKDOWN) {
-        this.shouldUseMarkdown = true
+        if (!this.isV2Surface) {
+          this.shouldUseMarkdown = true
+        }
         childTextParts.push((child as Element<'markdown'>).attrs.content)
       } else {
         await this.visit(child)
       }
     }
-    const summary = childTextParts.join('').trim()
-    if (this.isV2Surface) {
-      const resolvedSummary = summary.length > 0 ? summary : element.attrs.subtitle
-      this.cardPayload = {
+    return childTextParts.join('').trim()
+  }
+
+  private commitV2CardSegment(element: Element<'card'>, summary: string): void {
+    const resolvedSummary = summary.length > 0 ? summary : element.attrs.subtitle
+    this.commitCurrentV2TextSegment()
+    this.v2Segments.push({
+      kind: 'card',
+      card: {
         ...(element.attrs.title !== undefined ? { title: element.attrs.title } : {}),
         ...(resolvedSummary ? { summary: resolvedSummary } : {}),
         ...(element.attrs.footer !== undefined ? { footer: element.attrs.footer } : {}),
-      }
-      return
-    }
+      },
+    })
+    this.hasV2Card = true
+  }
+
+  private appendV1CardText(element: Element<'card'>, summary: string): void {
     if (element.attrs.title !== undefined) {
       this.textParts.push(`**${element.attrs.title}**\n`)
       this.shouldUseMarkdown = true
@@ -359,10 +423,11 @@ export class QQMessageEncoder extends MessageEncoder {
     this.textParts.length = 0
     this.buttons.length = 0
     this.mediaItems.length = 0
+    this.v2Segments.length = 0
     this.uploadedInlineImageIds.length = 0
     this.shouldUseMarkdown = false
+    this.hasV2Card = false
     this.quoteMessageId = undefined
-    this.cardPayload = undefined
     this.rawOverride = undefined
   }
 
@@ -494,39 +559,103 @@ export class QQMessageEncoder extends MessageEncoder {
       return
     }
 
-    await this.flushV2TextOrCard(v2Target, keyboard, messageRef)
-    for (const item of this.mediaItems) {
-      await this.flushV2MediaItem(v2Target, item, messageRef)
+    if (this.hasV2Card) {
+      await this.flushV2OrderedSegments(v2Target, keyboard, messageRef)
+      return
     }
+
+    await this.flushV2MergedTextAndMedia(v2Target, keyboard, messageRef)
   }
 
-  private async flushV2TextOrCard(
+  private async flushV2OrderedSegments(
     v2Target: QQOutboundV2Target,
     keyboard: QQKeyboardBody | undefined,
     messageRef: QQOutboundV2Message['message_reference'] | undefined,
   ): Promise<void> {
-    let textContent = this.textParts.join('')
-    if (this.shouldUseMarkdown && textContent.length > 0) {
+    this.commitCurrentV2TextSegment()
+    const keyboardTargetIndex =
+      keyboard !== undefined
+        ? findLastV2KeyboardTargetIndex(this.v2Segments)
+        : NO_KEYBOARD_TARGET_INDEX
+
+    for (const [index, segment] of this.v2Segments.entries()) {
+      const segmentRef = index === 0 ? messageRef : undefined
+      const segmentKeyboard = index === keyboardTargetIndex ? keyboard : undefined
+      if (segment.kind === 'text') {
+        await this.flushV2TextSegment(
+          v2Target,
+          segment.content,
+          segment.shouldUseMarkdown,
+          segmentKeyboard,
+          segmentRef,
+        )
+        continue
+      }
+      if (segment.kind === 'card') {
+        await this.flushV2CardSegment(v2Target, segment.card, segmentKeyboard, segmentRef)
+        continue
+      }
+      await this.flushV2MediaItem(v2Target, segment.mediaItem, segmentRef)
+    }
+  }
+
+  private async flushV2CardSegment(
+    v2Target: QQOutboundV2Target,
+    card: QQCardBody,
+    keyboard: QQKeyboardBody | undefined,
+    messageRef: QQOutboundV2Message['message_reference'] | undefined,
+  ): Promise<void> {
+    const cardBody: QQOutboundV2Message = {
+      msg_type: QQMessageType.CARD,
+      card,
+      ...(keyboard !== undefined ? { keyboard } : {}),
+      ...(messageRef !== undefined ? { message_reference: messageRef } : {}),
+    }
+    applyPassiveReplyFields(cardBody, this.allocatePassiveReply())
+    await this.sendAndRecordV2(v2Target, cardBody)
+  }
+
+  private async flushV2MergedTextAndMedia(
+    v2Target: QQOutboundV2Target,
+    keyboard: QQKeyboardBody | undefined,
+    messageRef: QQOutboundV2Message['message_reference'] | undefined,
+  ): Promise<void> {
+    this.commitCurrentV2TextSegment()
+    const textChunks: string[] = []
+    let shouldUseMarkdown = false
+    for (const segment of this.v2Segments) {
+      if (segment.kind !== 'text') continue
+      textChunks.push(segment.content)
+      if (segment.shouldUseMarkdown) shouldUseMarkdown = true
+    }
+    await this.flushV2TextSegment(
+      v2Target,
+      textChunks.join(''),
+      shouldUseMarkdown,
+      keyboard,
+      messageRef,
+    )
+    for (const mediaItem of this.mediaItems) {
+      await this.flushV2MediaItem(v2Target, mediaItem, messageRef)
+    }
+  }
+
+  private async flushV2TextSegment(
+    v2Target: QQOutboundV2Target,
+    rawText: string,
+    shouldUseMarkdown: boolean,
+    keyboard: QQKeyboardBody | undefined,
+    messageRef: QQOutboundV2Message['message_reference'] | undefined,
+  ): Promise<void> {
+    let textContent = rawText
+    if (shouldUseMarkdown && textContent.length > 0) {
       textContent = await this.rewriteInlineDataImages(textContent)
     }
-
-    if (this.cardPayload !== undefined) {
-      const cardBody: QQOutboundV2Message = {
-        msg_type: QQMessageType.CARD,
-        card: this.cardPayload,
-        ...(keyboard !== undefined ? { keyboard } : {}),
-        ...(messageRef !== undefined ? { message_reference: messageRef } : {}),
-      }
-      applyPassiveReplyFields(cardBody, this.allocatePassiveReply())
-      await this.sendAndRecordV2(v2Target, cardBody)
-      return
-    }
-
     const hasKeyboard = keyboard !== undefined
     if (textContent.length === 0 && !hasKeyboard) return
 
-    const shouldSendMarkdown = this.shouldUseMarkdown || hasKeyboard
-    const body: QQOutboundV2Message = shouldSendMarkdown
+    const isMarkdownPayload = shouldUseMarkdown || hasKeyboard
+    const body: QQOutboundV2Message = isMarkdownPayload
       ? {
           msg_type: QQMessageType.MARKDOWN,
           markdown: { content: textContent || EMPTY_MARKDOWN_PLACEHOLDER },
@@ -560,31 +689,31 @@ export class QQMessageEncoder extends MessageEncoder {
 
   private async uploadV2MediaFile(
     v2Target: QQOutboundV2Target,
-    item: PendingMediaItem,
+    mediaItem: PendingMediaItem,
   ): Promise<string | undefined> {
-    if (isRemoteHttpUrl(item.src)) {
+    if (isRemoteHttpUrl(mediaItem.src)) {
       const uploaded = await this.uploadV2File(v2Target, {
-        fileType: item.fileType,
-        url: item.src,
+        fileType: mediaItem.fileType,
+        url: mediaItem.src,
         srvSendMsg: false,
       })
       return uploaded.file_info
     }
 
-    const resolved = await this.bot.ctx.protocol.resolveMedia(item.src, {
+    const resolved = await this.bot.ctx.protocol.resolveMedia(mediaItem.src, {
       signal: this.effectiveSignal,
     })
     const messaging = this.host.config.messaging
     const maxBase64Bytes = messaging.base64ImageMaxMiB * MEBIBYTE
     const canUseBase64 =
-      item.fileType === QQMediaFileType.IMAGE &&
+      mediaItem.fileType === QQMediaFileType.IMAGE &&
       messaging.preferBase64Image &&
       resolved.data.byteLength <= maxBase64Bytes
 
     if (canUseBase64) {
       const fileDataBase64 = Buffer.from(resolved.data).toString('base64')
       const uploaded = await this.uploadV2File(v2Target, {
-        fileType: item.fileType,
+        fileType: mediaItem.fileType,
         fileDataBase64,
         srvSendMsg: false,
       })
@@ -592,8 +721,8 @@ export class QQMessageEncoder extends MessageEncoder {
     }
 
     const chunkedParams = {
-      fileType: item.fileType,
-      fileName: item.filename ?? resolved.filename,
+      fileType: mediaItem.fileType,
+      fileName: mediaItem.filename ?? resolved.filename,
       bytes: resolved.data,
     }
     const uploaded =
@@ -613,10 +742,10 @@ export class QQMessageEncoder extends MessageEncoder {
 
   private async flushV2MediaItem(
     v2Target: QQOutboundV2Target,
-    item: PendingMediaItem,
+    mediaItem: PendingMediaItem,
     messageRef: QQOutboundV2Message['message_reference'] | undefined,
   ): Promise<void> {
-    const fileInfo = await this.uploadV2MediaFile(v2Target, item)
+    const fileInfo = await this.uploadV2MediaFile(v2Target, mediaItem)
     if (fileInfo === undefined || fileInfo.length === 0) return
 
     const basePayload: QQOutboundV2Message = {
@@ -628,7 +757,7 @@ export class QQMessageEncoder extends MessageEncoder {
     // Prefer active direct send for images when configured, falling back to passive on 40034102/22009.
     if (
       this.host.config.messaging.preferActiveDirectImage &&
-      item.fileType === QQMediaFileType.IMAGE
+      mediaItem.fileType === QQMediaFileType.IMAGE
     ) {
       try {
         await this.sendAndRecordV2(v2Target, basePayload)
@@ -727,7 +856,9 @@ export class QQMessageEncoder extends MessageEncoder {
   private async flushV1Surface(v1Target: QQOutboundV1Target): Promise<void> {
     const passive = this.allocatePassiveReply()
     const textContent = this.textParts.join('')
-    const imageItem = this.mediaItems.find((item) => item.fileType === QQMediaFileType.IMAGE)
+    const imageItem = this.mediaItems.find(
+      (mediaItem) => mediaItem.fileType === QQMediaFileType.IMAGE,
+    )
 
     if (
       imageItem !== undefined &&

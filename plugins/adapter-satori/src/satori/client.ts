@@ -67,6 +67,7 @@ import {
 
 const LOGGER_SCOPE = 'protocol:satori-client'
 const SATORI_PLATFORM_NAME = 'satori'
+const REMOTE_LOGIN_SYNCED_REASON = 'satori remote login synced'
 const V1_API_PATH_PREFIX = '/v1/'
 const V1_EVENTS_PATH_SUFFIX = '/v1/events'
 const TRAILING_SLASHES_PATTERN = /\/+$/
@@ -260,6 +261,15 @@ function formatRemoteBotKey(remotePlatform: string, remoteSelfId: string): strin
   return `${encodeURIComponent(remotePlatform)}:${encodeURIComponent(remoteSelfId)}`
 }
 
+function buildSatoriChannelPayload(target: ChannelTarget): Record<string, unknown> {
+  return {
+    channel_id: target.channelId,
+    is_direct: target.isDirect,
+    ...(target.guildId !== undefined ? { guild_id: target.guildId } : {}),
+    ...(target.threadId !== undefined ? { thread_id: target.threadId } : {}),
+  }
+}
+
 /**
  * Outbound {@link MessageEncoder} translating Elysia AST fragments into Satori v1 XML
  * and dispatching them through {@link SatoriRemoteBot.callMethod}.
@@ -290,11 +300,8 @@ export class SatoriMessageEncoder extends MessageEncoder {
     this.bufferedElements.length = 0
 
     const payload: Record<string, unknown> = {
-      channel_id: this.target.channelId,
+      ...buildSatoriChannelPayload(this.target),
       content,
-      is_direct: this.target.isDirect,
-      ...(this.target.guildId !== undefined ? { guild_id: this.target.guildId } : {}),
-      ...(this.target.threadId !== undefined ? { thread_id: this.target.threadId } : {}),
       ...(this.options.quoteMessageId !== undefined
         ? { quote_id: this.options.quoteMessageId }
         : {}),
@@ -399,12 +406,9 @@ export class SatoriRemoteBot extends Bot {
     await this.callMethod(
       'message.update',
       {
-        channel_id: target.channelId,
+        ...buildSatoriChannelPayload(target),
         message_id: messageId,
         content: serializeElementsToSatoriXml(content),
-        is_direct: target.isDirect,
-        ...(target.guildId !== undefined ? { guild_id: target.guildId } : {}),
-        ...(target.threadId !== undefined ? { thread_id: target.threadId } : {}),
       },
       options,
     )
@@ -419,11 +423,8 @@ export class SatoriRemoteBot extends Bot {
     await this.callMethod(
       'message.delete',
       {
-        channel_id: target.channelId,
+        ...buildSatoriChannelPayload(target),
         message_id: messageId,
-        is_direct: target.isDirect,
-        ...(target.guildId !== undefined ? { guild_id: target.guildId } : {}),
-        ...(target.threadId !== undefined ? { thread_id: target.threadId } : {}),
       },
       options,
     )
@@ -479,8 +480,9 @@ export class SatoriRemoteBot extends Bot {
       'satori-user-id': this.remoteSelfId,
     }
     const token = this.resolveToken()?.trim()
-    const knownSecrets = token && token.length > 0 ? [token] : []
-    if (token && token.length > 0) {
+    const hasToken = token !== undefined && token.length > 0
+    const knownSecrets = hasToken ? [token] : []
+    if (hasToken) {
       headers.authorization = `Bearer ${token}`
     }
 
@@ -579,23 +581,23 @@ export class SatoriRemoteBot extends Bot {
     satoriLogin: SatoriLogin,
     fallbackProxyUrls: readonly string[] = [],
   ): Login {
-    const normalized = satoriLoginToElysiaLogin(satoriLogin, fallbackProxyUrls)
-    this.remoteFeatures = normalized.features
-    this.safeProxyUrls = normalized.proxyUrls ?? Object.freeze([])
+    const normalizedLogin = satoriLoginToElysiaLogin(satoriLogin, fallbackProxyUrls)
+    this.remoteFeatures = normalizedLogin.features
+    this.safeProxyUrls = normalizedLogin.proxyUrls ?? Object.freeze([])
     this.currentCapabilities = deriveCapabilitiesFromFeatures(this.remoteFeatures)
     this.syncDynamicProtocolMethods()
-    if (normalized.user !== undefined) {
-      this.setUser(normalized.user)
+    if (normalizedLogin.user !== undefined) {
+      this.setUser(normalizedLogin.user)
     }
-    return normalized
+    return normalizedLogin
   }
 
   private applyRemoteLoginSnapshot(
     satoriLogin: SatoriLogin,
     fallbackProxyUrls: readonly string[] = [],
   ): void {
-    const normalized = this.applyRemoteMetadata(satoriLogin, fallbackProxyUrls)
-    this.setStatus(normalized.status, 'satori remote login synced')
+    const normalizedLogin = this.applyRemoteMetadata(satoriLogin, fallbackProxyUrls)
+    this.setStatus(normalizedLogin.status, REMOTE_LOGIN_SYNCED_REASON)
   }
 
   private syncDynamicProtocolMethods(): void {
@@ -638,7 +640,9 @@ export class SatoriClientAdapter extends WsClientAdapter {
   private readonly remoteBots = new Map<string, RemoteBotSlot>()
   private readonly readyWaiters = new Set<ReadyWaiter>()
   private serverProxyUrls: readonly string[] = Object.freeze([])
+  private streamId: string | null = null
   private lastSn: number | undefined
+  private isAwaitingPostIdentifyFirstEvent = false
   private isReadyState = false
 
   /**
@@ -831,7 +835,25 @@ export class SatoriClientAdapter extends WsClientAdapter {
     }
   }
 
+  private syncReadyStreamState(rawStreamId: string | undefined): void {
+    const incomingStreamId =
+      typeof rawStreamId === 'string' && rawStreamId.length > 0 ? rawStreamId : null
+    if (incomingStreamId !== null) {
+      // A changed stream_id means the upstream server restarted into a fresh sn counter.
+      if (this.streamId !== null && incomingStreamId !== this.streamId) {
+        this.lastSn = undefined
+      }
+      this.streamId = incomingStreamId
+      this.isAwaitingPostIdentifyFirstEvent = false
+      return
+    }
+    // Fallback for third-party Satori servers omitting stream_id: inspect the first post-READY event.
+    this.streamId = null
+    this.isAwaitingPostIdentifyFirstEvent = true
+  }
+
   private handleReadyFrame(body: SatoriReadyBody): void {
+    this.syncReadyStreamState(body.stream_id)
     const rawProxyUrls = body.proxy_urls ?? body.proxyUrls ?? []
     this.serverProxyUrls = filterSafeSatoriProxyUrls(rawProxyUrls)
     const activeKeys = new Set<string>()
@@ -858,12 +880,21 @@ export class SatoriClientAdapter extends WsClientAdapter {
     }
   }
 
-  private handleEventFrame(event: SatoriEvent): void {
-    if (event.login === undefined) return
-    if (typeof event.sn === 'number' && Number.isInteger(event.sn)) {
-      if (this.lastSn !== undefined && event.sn <= this.lastSn) return
-      this.lastSn = event.sn
+  private shouldAcceptEventSequence(sn: unknown): boolean {
+    if (typeof sn !== 'number' || !Number.isInteger(sn)) return true
+    if (this.isAwaitingPostIdentifyFirstEvent) {
+      this.isAwaitingPostIdentifyFirstEvent = false
+      if (this.lastSn !== undefined && sn < this.lastSn) {
+        this.lastSn = undefined
+      }
     }
+    if (this.lastSn !== undefined && sn <= this.lastSn) return false
+    this.lastSn = sn
+    return true
+  }
+
+  private handleEventFrame(event: SatoriEvent): void {
+    if (event.login === undefined || !this.shouldAcceptEventSequence(event.sn)) return
     if (
       event.type === SatoriEventType.LOGIN_ADDED ||
       event.type === SatoriEventType.LOGIN_UPDATED
@@ -909,7 +940,7 @@ export class SatoriClientAdapter extends WsClientAdapter {
     }
     this.bots.add(bot)
     this.remoteBots.set(key, { bot, disposeBot })
-    bot.setStatus(satoriStatusToLoginStatus(login.status), 'satori remote login synced')
+    bot.setStatus(satoriStatusToLoginStatus(login.status), REMOTE_LOGIN_SYNCED_REASON)
   }
 
   private logRemoteBotRegistrationError(bot: SatoriRemoteBot, error: unknown): void {
