@@ -18,6 +18,7 @@ import {
   DEFAULT_MAX_CACHE_MB,
   formatTtsErrorMessage,
   TtsAudioFormat,
+  type TtsChannelRecord,
   TtsErrorCode,
 } from './config.ts'
 
@@ -27,6 +28,9 @@ export const BYTES_PER_MIB = 1_024 * 1_024
 const CACHE_KEY_SCHEMA_VERSION = 1
 const SHA256_ALGORITHM = 'sha256'
 const SHA256_HEX_DIGEST = 'hex'
+const UTF8_ENCODING = 'utf8'
+const FILE_OPEN_WRITE_FLAG = 'w'
+const MIN_CACHE_LIMIT = 1
 const SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/
 const CACHE_FILENAME_PATTERN = /^([0-9a-f]{64})\.(mp3|wav|ogg)$/
 const VALID_AUDIO_FORMATS: ReadonlySet<string> = new Set([
@@ -53,6 +57,8 @@ export interface TtsCacheKeyParams {
   readonly speed: number
   readonly emotion?: string
   readonly text: string
+  /** Optional SHA-256 fingerprint of channel config and creation instance (see {@link computeChannelCacheFingerprint}). */
+  readonly channelFingerprint?: string
 }
 
 /**
@@ -89,6 +95,10 @@ interface CacheIndexEntry {
   lastAccessMs: number
 }
 
+function computeSha256Hex(payload: string): string {
+  return createHash(SHA256_ALGORITHM).update(payload, UTF8_ENCODING).digest(SHA256_HEX_DIGEST)
+}
+
 function buildIndexKey(cacheKey: string, format: TtsAudioFormat): string {
   return `${cacheKey}.${format}`
 }
@@ -115,8 +125,12 @@ async function renameWithRetry(sourcePath: string, targetPath: string): Promise<
       await rename(sourcePath, targetPath)
       return
     } catch (error: unknown) {
-      const code = readErrnoCode(error)
-      if (!code || !RETRYABLE_RENAME_ERRNOS.has(code) || attempt === RENAME_MAX_ATTEMPTS) {
+      const errnoCode = readErrnoCode(error)
+      if (
+        !errnoCode ||
+        !RETRYABLE_RENAME_ERRNOS.has(errnoCode) ||
+        attempt === RENAME_MAX_ATTEMPTS
+      ) {
         throw error
       }
       await sleepMs(RENAME_BACKOFF_STEP_MS * attempt)
@@ -124,7 +138,7 @@ async function renameWithRetry(sourcePath: string, targetPath: string): Promise<
   }
 }
 
-async function writeBinaryAtomically(targetPath: string, bytes: Uint8Array): Promise<void> {
+async function writeBinaryAtomically(targetPath: string, payloadBytes: Uint8Array): Promise<void> {
   const dirPath = path.dirname(targetPath)
   const nonce = randomBytes(TEMP_NONCE_BYTES).toString(SHA256_HEX_DIGEST)
   const tempPath = path.join(
@@ -132,16 +146,16 @@ async function writeBinaryAtomically(targetPath: string, bytes: Uint8Array): Pro
     `${TEMP_FILE_PREFIX}${path.basename(targetPath)}.${String(process.pid)}.${nonce}${TEMP_FILE_SUFFIX}`,
   )
 
-  const handle = await open(tempPath, 'w')
+  const fileHandle = await open(tempPath, FILE_OPEN_WRITE_FLAG)
   try {
-    await handle.writeFile(bytes)
-    await handle.sync()
+    await fileHandle.writeFile(payloadBytes)
+    await fileHandle.sync()
   } catch (error: unknown) {
-    await handle.close().catch(() => {})
+    await fileHandle.close().catch(() => {})
     await unlinkIfExists(tempPath).catch(() => {})
     throw error
   }
-  await handle.close()
+  await fileHandle.close()
 
   try {
     await renameWithRetry(tempPath, targetPath)
@@ -151,10 +165,52 @@ async function writeBinaryAtomically(targetPath: string, bytes: Uint8Array): Pro
   }
 }
 
+function sortJsonKeysRecursively(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(sortJsonKeysRecursively)
+  }
+  if (value !== null && typeof value === 'object') {
+    const record = value as Readonly<Record<string, unknown>>
+    const sortedRecord: Record<string, unknown> = {}
+    for (const key of Object.keys(record).sort()) {
+      sortedRecord[key] = sortJsonKeysRecursively(record[key])
+    }
+    return sortedRecord
+  }
+  return value
+}
+
+function normalizeConfigJsonForFingerprint(configJson: string): unknown {
+  try {
+    return sortJsonKeysRecursively(JSON.parse(configJson))
+  } catch {
+    return configJson
+  }
+}
+
+/**
+ * Compute a deterministic SHA-256 fingerprint capturing a channel's effective synthesis
+ * configuration and creation instance so deleted-and-recreated channels (which reset to
+ * `revision = 1`) or changed driver configs cannot hit stale disk cache entries.
+ *
+ * @param channel - Persisted TTS channel record.
+ * @returns 64-character lowercase hexadecimal SHA-256 digest.
+ */
+export function computeChannelCacheFingerprint(channel: TtsChannelRecord): string {
+  const payload = JSON.stringify([
+    CACHE_KEY_SCHEMA_VERSION,
+    channel.kind,
+    channel.endpoint,
+    channel.createdAt,
+    normalizeConfigJsonForFingerprint(channel.configJson),
+  ])
+  return computeSha256Hex(payload)
+}
+
 /**
  * Compute a deterministic 64-character lowercase SHA-256 cache key for a TTS sentence request.
  *
- * @param params - Channel identity, revision, voice, format, speed, emotion, and sentence text.
+ * @param params - Channel identity, revision, voice, format, speed, emotion, text, and optional channel fingerprint.
  * @returns 64-character lowercase hexadecimal SHA-256 digest.
  */
 export function computeTtsCacheKey(params: TtsCacheKeyParams): string {
@@ -167,8 +223,9 @@ export function computeTtsCacheKey(params: TtsCacheKeyParams): string {
     params.speed,
     params.emotion ?? '',
     params.text,
+    params.channelFingerprint ?? '',
   ])
-  return createHash(SHA256_ALGORITHM).update(canonicalPayload, 'utf8').digest(SHA256_HEX_DIGEST)
+  return computeSha256Hex(canonicalPayload)
 }
 
 function resolveCanonicalDirPath(targetPath: string): string {
@@ -266,12 +323,15 @@ export class TtsDiskCache {
   constructor(options: TtsDiskCacheOptions) {
     this.cacheDir = resolveCanonicalDirPath(options.cacheDir)
     this.maxBytes = Math.max(
-      1,
+      MIN_CACHE_LIMIT,
       Math.floor(
         options.maxCacheBytes ?? (options.maxCacheMb ?? DEFAULT_MAX_CACHE_MB) * BYTES_PER_MIB,
       ),
     )
-    this.maxEntries = Math.max(1, Math.floor(options.maxCacheEntries ?? DEFAULT_MAX_CACHE_ENTRIES))
+    this.maxEntries = Math.max(
+      MIN_CACHE_LIMIT,
+      Math.floor(options.maxCacheEntries ?? DEFAULT_MAX_CACHE_ENTRIES),
+    )
     this.now = options.now ?? (() => Date.now())
   }
 
@@ -313,22 +373,22 @@ export class TtsDiskCache {
   async get(cacheKey: string, format: TtsAudioFormat): Promise<string | null> {
     assertValidCacheKeyAndFormat(cacheKey, format)
     if (!this.isInitialized) await this.init()
-    const filePath = buildContainedCacheFilePath(this.cacheDir, cacheKey, format)
+    buildContainedCacheFilePath(this.cacheDir, cacheKey, format)
 
     const indexKey = buildIndexKey(cacheKey, format)
     return this.writeMutex.runExclusive(async () => {
-      const existing = this.entries.get(indexKey)
-      if (existing === undefined) return null
+      const cachedEntry = this.entries.get(indexKey)
+      if (cachedEntry === undefined) return null
 
       try {
-        const fileStat = await stat(existing.filePath)
+        const fileStat = await stat(cachedEntry.filePath)
         if (!fileStat.isFile()) {
-          this.removeEntryFromIndex(existing)
+          this.removeEntryFromIndex(cachedEntry)
           return null
         }
       } catch (error: unknown) {
         if (readErrnoCode(error) === ENOENT_ERRNO) {
-          this.removeEntryFromIndex(existing)
+          this.removeEntryFromIndex(cachedEntry)
           return null
         }
         throw createTtsError({
@@ -338,10 +398,10 @@ export class TtsDiskCache {
         })
       }
 
-      this.touchEntryLocked(existing)
-      const nowDate = new Date(existing.lastAccessMs)
-      await utimes(filePath, nowDate, nowDate).catch(() => {})
-      return existing.filePath
+      this.touchEntryLocked(cachedEntry)
+      const nowDate = new Date(cachedEntry.lastAccessMs)
+      await utimes(cachedEntry.filePath, nowDate, nowDate).catch(() => {})
+      return cachedEntry.filePath
     })
   }
 
@@ -384,9 +444,9 @@ export class TtsDiskCache {
         })
       }
 
-      const previous = this.entries.get(indexKey)
-      if (previous !== undefined) {
-        this.removeEntryFromIndex(previous)
+      const previousEntry = this.entries.get(indexKey)
+      if (previousEntry !== undefined) {
+        this.removeEntryFromIndex(previousEntry)
       }
       const nextEntry: CacheIndexEntry = {
         indexKey,
@@ -413,9 +473,9 @@ export class TtsDiskCache {
     const filePath = buildContainedCacheFilePath(this.cacheDir, cacheKey, format)
     const indexKey = buildIndexKey(cacheKey, format)
     await this.writeMutex.runExclusive(async () => {
-      const existing = this.entries.get(indexKey)
-      if (existing !== undefined) {
-        this.removeEntryFromIndex(existing)
+      const cachedEntry = this.entries.get(indexKey)
+      if (cachedEntry !== undefined) {
+        this.removeEntryFromIndex(cachedEntry)
       }
       await unlinkIfExists(filePath)
     })
@@ -444,17 +504,17 @@ export class TtsDiskCache {
    * @returns Idempotent release callback decrementing the pin count.
    */
   pin(filePath: string): () => void {
-    const canonical = path.resolve(filePath)
-    this.pinnedFilePaths.set(canonical, (this.pinnedFilePaths.get(canonical) ?? 0) + 1)
+    const canonicalPath = path.resolve(filePath)
+    this.pinnedFilePaths.set(canonicalPath, (this.pinnedFilePaths.get(canonicalPath) ?? 0) + 1)
     let isReleased = false
     return () => {
       if (isReleased) return
       isReleased = true
-      const current = this.pinnedFilePaths.get(canonical) ?? 0
-      if (current <= 1) {
-        this.pinnedFilePaths.delete(canonical)
+      const pinCount = this.pinnedFilePaths.get(canonicalPath) ?? 0
+      if (pinCount <= 1) {
+        this.pinnedFilePaths.delete(canonicalPath)
       } else {
-        this.pinnedFilePaths.set(canonical, current - 1)
+        this.pinnedFilePaths.set(canonicalPath, pinCount - 1)
       }
     }
   }
@@ -511,12 +571,13 @@ export class TtsDiskCache {
   }
 
   private async pruneLocked(protectedKey?: string): Promise<void> {
-    for (const [key, entry] of this.entries) {
+    for (const [indexKey, entry] of this.entries) {
       if (this.totalBytes <= this.maxBytes && this.entries.size <= this.maxEntries) {
         break
       }
-      if (key === protectedKey) continue
-      if (this.pinnedFilePaths.has(path.resolve(entry.filePath))) continue
+      if (indexKey === protectedKey || this.pinnedFilePaths.has(path.resolve(entry.filePath))) {
+        continue
+      }
       this.removeEntryFromIndex(entry)
       await unlinkIfExists(entry.filePath).catch(() => {})
     }

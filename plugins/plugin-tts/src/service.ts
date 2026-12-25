@@ -28,7 +28,12 @@ import {
 } from '@elysia-ai/kernel'
 import type { CommandService, PermissionService } from '@elysia-ai/runtime'
 import { z } from 'zod'
-import { computeTtsCacheKey, TtsDiskCache, type TtsDiskCacheStats } from './cache.ts'
+import {
+  computeChannelCacheFingerprint,
+  computeTtsCacheKey,
+  TtsDiskCache,
+  type TtsDiskCacheStats,
+} from './cache.ts'
 import {
   createTtsError,
   DEFAULT_SPEECH_SPEED,
@@ -93,7 +98,9 @@ import { sanitizeTtsText, splitTtsSentences } from './text-splitter.ts'
 
 const TTS_LOGGER_SCOPE = 'plugin-tts'
 const TTS_SERVICE_EFFECT_LABEL = 'plugin-tts:service'
+const DB_SERVICE_KEY = 'db' as const
 const AUDIO_SERVICE_KEY = 'audio'
+const RUNTIME_SERVICE_KEY = 'runtime'
 const AUDIO_ENDED_EVENT = 'audio/ended' as const
 const AUDIO_EXECUTOR_STATE_EVENT = 'audio/executor-state' as const
 const DISCONNECTED_EXECUTOR_STATES: ReadonlySet<AudioExecutorStateEventSeam['state']> = new Set([
@@ -109,6 +116,9 @@ const WEBUI_SERVICE_KEY = 'webui'
 const WEBUI_RPC_NAMESPACE = 'tts'
 const WEBUI_ACCESS_OWNER = 'owner' as const
 const WEBUI_ACCESS_OBSERVER = 'observer' as const
+const TTS_CHANNELS_TABLE = 'tts__channels'
+const WEBUI_EXPLORER_SORT_COLUMN = 'updated_at'
+const WEBUI_EXPLORER_SORT_DIRECTION = 'desc' as const
 const TTS_SPEAK_CAPABILITY = 'tts:speak'
 const TTS_COMMAND_SPEAK_CAPABILITY = 'tts:command.speak'
 const TTS_PERMISSIONS_PLUGIN_NAME = 'plugin-tts:permissions' as const
@@ -118,6 +128,11 @@ const ADMIN_DEFAULT_TIER = 'admin' as const
 const TTS_AGENT_TOOL_NAME = 'tts.speak'
 const TTS_COMMAND_NAME = 'tts speak'
 const TTS_COMMAND_ALIAS_ZH = '朗读'
+const TEMPLATE_PLACEHOLDER_PATTERN = /\{\{[a-z]+\}\}/g
+const TEMPLATE_PREVIEW_PLACEHOLDER = 'sample'
+const UNIQUE_CONSTRAINT_FRAGMENT = 'unique constraint'
+const DUPLICATE_KEY_FRAGMENT = 'duplicate key'
+const SYNTHESIS_ABORTED_MESSAGE = 'TTS synthesis request was aborted'
 
 const TTS_CAPABILITY_SPECS = Object.freeze([
   {
@@ -334,6 +349,25 @@ function parseStoredConfigJson(configJson: string): Readonly<Record<string, unkn
   return parsed as Readonly<Record<string, unknown>>
 }
 
+function parseChannelDriverConfig(channel: TtsChannelRecord): Readonly<Record<string, unknown>> {
+  return parseDriverConfigForKind(channel.kind, parseStoredConfigJson(channel.configJson))
+}
+
+function parseChannelSchemaOrThrow<TSchema extends z.ZodType>(
+  schema: TSchema,
+  rawInput: unknown,
+  label: string,
+): z.infer<TSchema> {
+  const parsed = schema.safeParse(rawInput)
+  if (!parsed.success) {
+    throw createTtsError({
+      code: TtsErrorCode.INVALID_CHANNEL,
+      message: `Invalid TTS ${label}: ${parsed.error.issues[0]?.message ?? parsed.error.message}`,
+    })
+  }
+  return parsed.data
+}
+
 function validateSpeedValue(speed: number | undefined): number {
   const effectiveSpeed = speed ?? DEFAULT_SPEECH_SPEED
   if (
@@ -350,27 +384,63 @@ function validateSpeedValue(speed: number | undefined): number {
   return effectiveSpeed
 }
 
-function isAudioServiceSeam(value: unknown): value is AudioServiceSeam {
+function isAudioServiceSeam(candidate: unknown): candidate is AudioServiceSeam {
   return (
-    value !== null &&
-    typeof value === 'object' &&
-    typeof (value as AudioServiceSeam).play === 'function' &&
-    typeof (value as AudioServiceSeam).stop === 'function'
+    candidate !== null &&
+    typeof candidate === 'object' &&
+    typeof (candidate as AudioServiceSeam).play === 'function' &&
+    typeof (candidate as AudioServiceSeam).stop === 'function'
   )
 }
 
-function isWebuiTtsSeam(value: unknown): value is WebuiTtsSeam {
+function isWebuiTtsSeam(candidate: unknown): candidate is WebuiTtsSeam {
   return (
-    value !== null &&
-    typeof value === 'object' &&
-    (typeof (value as WebuiTtsSeam).registerRpc === 'function' ||
-      typeof (value as WebuiTtsSeam).registerExplorerTable === 'function')
+    candidate !== null &&
+    typeof candidate === 'object' &&
+    (typeof (candidate as WebuiTtsSeam).registerRpc === 'function' ||
+      typeof (candidate as WebuiTtsSeam).registerExplorerTable === 'function')
   )
+}
+
+interface SharedSynthesisResult {
+  readonly filePath: string
+  readonly audioBytes: Uint8Array
+}
+
+interface SharedSynthesisFlightParams {
+  readonly cacheKey: string
+  readonly channel: TtsChannelRecord
+  readonly parsedConfig: Readonly<Record<string, unknown>>
+  readonly sanitizedText: string
+  readonly voice: string
+  readonly emotion?: string
+  readonly speed: number
+}
+
+interface SharedSynthesisFlight {
+  readonly controller: AbortController
+  readonly promise: Promise<SharedSynthesisResult>
+  activeWaiterCount: number
+}
+
+function createSynthesisAbortedError(): Error {
+  return createTtsError({
+    code: TtsErrorCode.SYNTHESIS_ABORTED,
+    message: SYNTHESIS_ABORTED_MESSAGE,
+  })
+}
+
+function createEmptySpeakResult(): TtsSpeakResult {
+  return { utteranceId: '', queuedSentences: 0 }
+}
+
+function buildSynthesisFlightKey(cacheKey: string, format: TtsChannelRecord['format']): string {
+  return `${cacheKey}.${format}`
 }
 
 function isUniqueConstraintError(error: unknown): boolean {
   const message = formatTtsErrorMessage(error).toLowerCase()
-  return message.includes('unique constraint') || message.includes('duplicate key')
+  return message.includes(UNIQUE_CONSTRAINT_FRAGMENT) || message.includes(DUPLICATE_KEY_FRAGMENT)
 }
 
 /**
@@ -383,7 +453,7 @@ export class TtsService extends Service implements TtsServiceApi {
   /** Authoritative Cordis service key mounted at `ctx.tts`. */
   static readonly provide = TTS_SERVICE_KEY
   /** Strong Cordis service dependencies required before initialization. */
-  static readonly inject = ['db'] as const
+  static readonly inject = [DB_SERVICE_KEY] as const
   /** Synchronous Zod v4 plugin configuration schema. */
   static readonly Config = TtsPluginConfig
 
@@ -396,6 +466,8 @@ export class TtsService extends Service implements TtsServiceApi {
   private readonly redactor: SecretRedactor
   private readonly now: () => number
   private readonly ssrfPolicy: TtsSsrfPolicy
+
+  private readonly inFlightSyntheses = new Map<string, SharedSynthesisFlight>()
 
   private activeChannelId: string | null
   private isInitialized = false
@@ -494,6 +566,7 @@ export class TtsService extends Service implements TtsServiceApi {
         unsubscribeServiceEvents()
         this.isInitialized = false
         this.rawAudioTarget = null
+        this.abortAllInFlightSyntheses()
         const activePipeline = this.pipeline
         this.pipeline = null
         if (activePipeline !== null) {
@@ -519,19 +592,9 @@ export class TtsService extends Service implements TtsServiceApi {
    */
   async synthesize(options: TtsSynthesizeOptions): Promise<TtsSynthesizeResult> {
     this.assertInitialized()
-    const moderatedText = this.moderateSpokenText(options.text)
-    if (moderatedText === null) {
-      throw createTtsError({
-        code: TtsErrorCode.INVALID_ARGUMENT,
-        message: 'TTS input text was blocked by outbound moderation',
-      })
-    }
-    const sanitizedText = sanitizeTtsText(moderatedText, this.config.maxTextLength)
-    if (sanitizedText.length === 0) {
-      throw createTtsError({
-        code: TtsErrorCode.INVALID_ARGUMENT,
-        message: 'TTS input text is empty after sanitization',
-      })
+    const sanitizedText = this.prepareSynthesizeText(options.text)
+    if (options.signal?.aborted) {
+      throw createSynthesisAbortedError()
     }
 
     const { channel, parsedConfig, speed, voice } = await this.resolveSynthesisPlan(
@@ -546,49 +609,189 @@ export class TtsService extends Service implements TtsServiceApi {
       speed,
       emotion: options.emotion,
       text: sanitizedText,
+      channelFingerprint: computeChannelCacheFingerprint(channel),
     })
 
     const cachedPath = await this.cache.get(cacheKey, channel.format)
     if (cachedPath !== null) {
-      const releasePin = this.cache.pin(cachedPath)
-      try {
-        const audioBuffer = await readFile(cachedPath)
-        return {
-          audioBuffer,
-          filePath: cachedPath,
-          format: channel.format,
-          channelId: channel.id,
-          text: sanitizedText,
-          cacheHit: true,
-        }
-      } finally {
-        releasePin()
-      }
+      return this.readCachedAudioResult(cachedPath, channel, sanitizedText)
+    }
+    if (options.signal?.aborted) {
+      throw createSynthesisAbortedError()
     }
 
-    const driver = this.drivers[channel.kind]
-    const synthesis = await driver.synthesize(
-      {
-        channel,
-        parsedConfig,
-        text: sanitizedText,
-        voice,
-        emotion: options.emotion,
-        speed,
-        format: channel.format,
-        signal: options.signal ?? new AbortController().signal,
-        timeoutMs: this.config.requestTimeoutMs,
-      },
-      this.buildDriverRuntimeContext(),
-    )
-    const filePath = await this.cache.put(cacheKey, channel.format, synthesis.audioBytes)
+    const flightKey = buildSynthesisFlightKey(cacheKey, channel.format)
+    const existingFlight = this.inFlightSyntheses.get(flightKey)
+    const isCoalesced = existingFlight !== undefined && !existingFlight.controller.signal.aborted
+    const flight = isCoalesced
+      ? existingFlight
+      : this.createSharedSynthesisFlight(flightKey, {
+          cacheKey,
+          channel,
+          parsedConfig,
+          sanitizedText,
+          voice,
+          emotion: options.emotion,
+          speed,
+        })
+
+    const flightResult = await this.awaitSharedSynthesisFlight(flightKey, flight, options.signal)
     return {
-      audioBuffer: Buffer.from(synthesis.audioBytes),
-      filePath,
+      audioBuffer: Buffer.from(flightResult.audioBytes),
+      filePath: flightResult.filePath,
       format: channel.format,
       channelId: channel.id,
       text: sanitizedText,
-      cacheHit: false,
+      cacheHit: isCoalesced,
+    }
+  }
+
+  private prepareSynthesizeText(rawText: string): string {
+    const moderatedText = this.moderateSpokenText(rawText)
+    if (moderatedText === null) {
+      throw createTtsError({
+        code: TtsErrorCode.INVALID_ARGUMENT,
+        message: 'TTS input text was blocked by outbound moderation',
+      })
+    }
+    const sanitizedText = sanitizeTtsText(moderatedText, this.config.maxTextLength)
+    if (sanitizedText.length === 0) {
+      throw createTtsError({
+        code: TtsErrorCode.INVALID_ARGUMENT,
+        message: 'TTS input text is empty after sanitization',
+      })
+    }
+    return sanitizedText
+  }
+
+  private async readCachedAudioResult(
+    cachedPath: string,
+    channel: TtsChannelRecord,
+    sanitizedText: string,
+  ): Promise<TtsSynthesizeResult> {
+    const releasePin = this.cache.pin(cachedPath)
+    try {
+      const audioBuffer = await readFile(cachedPath)
+      return {
+        audioBuffer,
+        filePath: cachedPath,
+        format: channel.format,
+        channelId: channel.id,
+        text: sanitizedText,
+        cacheHit: true,
+      }
+    } finally {
+      releasePin()
+    }
+  }
+
+  private createSharedSynthesisFlight(
+    flightKey: string,
+    flightParams: SharedSynthesisFlightParams,
+  ): SharedSynthesisFlight {
+    const controller = new AbortController()
+    const driver = this.drivers[flightParams.channel.kind]
+    const runSynthesis = async (): Promise<SharedSynthesisResult> => {
+      const synthesis = await driver.synthesize(
+        {
+          channel: flightParams.channel,
+          parsedConfig: flightParams.parsedConfig,
+          text: flightParams.sanitizedText,
+          voice: flightParams.voice,
+          emotion: flightParams.emotion,
+          speed: flightParams.speed,
+          format: flightParams.channel.format,
+          signal: controller.signal,
+          timeoutMs: this.config.requestTimeoutMs,
+        },
+        this.buildDriverRuntimeContext(),
+      )
+      if (controller.signal.aborted) {
+        throw createSynthesisAbortedError()
+      }
+      const filePath = await this.cache.put(
+        flightParams.cacheKey,
+        flightParams.channel.format,
+        synthesis.audioBytes,
+      )
+      return { filePath, audioBytes: synthesis.audioBytes }
+    }
+
+    let flight!: SharedSynthesisFlight
+    const promise = runSynthesis().finally(() => {
+      this.removeInFlightSynthesis(flightKey, flight)
+    })
+    flight = {
+      controller,
+      activeWaiterCount: 0,
+      promise,
+    }
+    this.inFlightSyntheses.set(flightKey, flight)
+    return flight
+  }
+
+  private awaitSharedSynthesisFlight(
+    flightKey: string,
+    flight: SharedSynthesisFlight,
+    callerSignal?: AbortSignal,
+  ): Promise<SharedSynthesisResult> {
+    flight.activeWaiterCount += 1
+    if (callerSignal === undefined) {
+      return flight.promise.finally(() => {
+        this.decrementFlightWaiterCount(flight)
+      })
+    }
+
+    return new Promise<SharedSynthesisResult>((resolve, reject) => {
+      let isSettled = false
+      const releaseWaiter = (): void => {
+        callerSignal.removeEventListener('abort', onCallerAbort)
+        this.decrementFlightWaiterCount(flight)
+      }
+      const onCallerAbort = (): void => {
+        if (isSettled) return
+        isSettled = true
+        releaseWaiter()
+        if (flight.activeWaiterCount === 0) {
+          this.removeInFlightSynthesis(flightKey, flight)
+          flight.controller.abort()
+        }
+        reject(createSynthesisAbortedError())
+      }
+
+      callerSignal.addEventListener('abort', onCallerAbort, { once: true })
+      void flight.promise.then(
+        (synthesisResult) => {
+          if (isSettled) return
+          isSettled = true
+          releaseWaiter()
+          resolve(synthesisResult)
+        },
+        (error: unknown) => {
+          if (isSettled) return
+          isSettled = true
+          releaseWaiter()
+          reject(error)
+        },
+      )
+    })
+  }
+
+  private removeInFlightSynthesis(flightKey: string, flight: SharedSynthesisFlight): void {
+    if (this.inFlightSyntheses.get(flightKey) === flight) {
+      this.inFlightSyntheses.delete(flightKey)
+    }
+  }
+
+  private decrementFlightWaiterCount(flight: SharedSynthesisFlight): void {
+    flight.activeWaiterCount = Math.max(0, flight.activeWaiterCount - 1)
+  }
+
+  private abortAllInFlightSyntheses(): void {
+    const flights = [...this.inFlightSyntheses.values()]
+    this.inFlightSyntheses.clear()
+    for (const flight of flights) {
+      flight.controller.abort()
     }
   }
 
@@ -603,14 +806,13 @@ export class TtsService extends Service implements TtsServiceApi {
     const pipeline = this.requirePlaybackPipeline()
     const isInterrupt = options.interrupt === true
     const moderatedText = this.moderateSpokenText(options.text)
-    if (moderatedText === null) {
-      if (isInterrupt) await pipeline.clearQueue()
-      return { utteranceId: '', queuedSentences: 0 }
-    }
-    const sentences = splitTtsSentences(moderatedText, { maxTextLength: this.config.maxTextLength })
+    const sentences =
+      moderatedText === null
+        ? []
+        : splitTtsSentences(moderatedText, { maxTextLength: this.config.maxTextLength })
     if (sentences.length === 0) {
       if (isInterrupt) await pipeline.clearQueue()
-      return { utteranceId: '', queuedSentences: 0 }
+      return createEmptySpeakResult()
     }
 
     const { channel, parsedConfig, speed, voice } = await this.resolveSynthesisPlan(
@@ -701,14 +903,7 @@ export class TtsService extends Service implements TtsServiceApi {
       this.activeChannelId = null
       return
     }
-    const channel = await findTtsChannelRow(this.serviceCtx.db, channelId)
-    if (channel === null) {
-      throw createTtsError({
-        code: TtsErrorCode.CHANNEL_NOT_FOUND,
-        message: `TTS channel "${channelId}" does not exist`,
-        details: { channelId },
-      })
-    }
+    const channel = await this.requireChannelRow(channelId)
     if (!channel.enabled) {
       throw createTtsError({
         code: TtsErrorCode.CHANNEL_DISABLED,
@@ -727,15 +922,11 @@ export class TtsService extends Service implements TtsServiceApi {
    * @returns Newly persisted {@link TtsChannelRecord}.
    */
   async createChannel(rawInput: TtsChannelCreateInput): Promise<TtsChannelRecord> {
-    const parsed = TtsChannelCreateInputSchema.safeParse(rawInput)
-    if (!parsed.success) {
-      throw createTtsError({
-        code: TtsErrorCode.INVALID_CHANNEL,
-        message: `Invalid TTS channel payload: ${parsed.error.issues[0]?.message ?? parsed.error.message}`,
-      })
-    }
-
-    const input = parsed.data
+    const input = parseChannelSchemaOrThrow(
+      TtsChannelCreateInputSchema,
+      rawInput,
+      'channel payload',
+    )
     validateChannelSecretsForStorage(input.config, input.endpoint)
     const validatedConfig = parseDriverConfigForKind(input.kind, input.config)
     await this.validateChannelEndpointForStorage(input.kind, input.endpoint)
@@ -777,7 +968,11 @@ export class TtsService extends Service implements TtsServiceApi {
     channelId: string,
     rawPatch: TtsChannelUpdateInput,
   ): Promise<TtsChannelRecord> {
-    const patch = this.parseChannelUpdatePatch(rawPatch)
+    const patch = parseChannelSchemaOrThrow(
+      TtsChannelUpdateInputSchema,
+      rawPatch,
+      'channel update payload',
+    )
     const existing = await this.requireChannelRow(channelId)
     const expectedRevision = patch.expectedRevision ?? existing.revision
     const merged = await this.prepareUpdatedChannelPayload(existing, patch)
@@ -804,19 +999,6 @@ export class TtsService extends Service implements TtsServiceApi {
       this.activeChannelId = null
     }
     return updated
-  }
-
-  private parseChannelUpdatePatch(
-    rawPatch: TtsChannelUpdateInput,
-  ): z.infer<typeof TtsChannelUpdateInputSchema> {
-    const parsed = TtsChannelUpdateInputSchema.safeParse(rawPatch)
-    if (!parsed.success) {
-      throw createTtsError({
-        code: TtsErrorCode.INVALID_CHANNEL,
-        message: `Invalid TTS channel update payload: ${parsed.error.issues[0]?.message ?? parsed.error.message}`,
-      })
-    }
-    return parsed.data
   }
 
   private async requireChannelRow(channelId: string): Promise<TtsChannelRecord> {
@@ -888,10 +1070,7 @@ export class TtsService extends Service implements TtsServiceApi {
 
     const controller = new AbortController()
     try {
-      const parsedConfig = parseDriverConfigForKind(
-        channel.kind,
-        parseStoredConfigJson(channel.configJson),
-      )
+      const parsedConfig = parseChannelDriverConfig(channel)
       const driver = this.drivers[channel.kind]
       const voice = driver.resolveVoice(parsedConfig)
       await driver.synthesize(
@@ -929,10 +1108,10 @@ export class TtsService extends Service implements TtsServiceApi {
     }
   }
 
-  private handleAudioServiceChanged(rawValue: unknown): void {
+  private handleAudioServiceChanged(rawService: unknown): void {
     if (!this.isInitialized || this.runtimeOptions.audioSink !== undefined) return
-    const nextSeam = isAudioServiceSeam(rawValue) ? rawValue : null
-    if (nextSeam !== null && this.pipeline !== null && rawValue === this.rawAudioTarget) {
+    const nextSeam = isAudioServiceSeam(rawService) ? rawService : null
+    if (nextSeam !== null && this.pipeline !== null && rawService === this.rawAudioTarget) {
       return
     }
     const previousPipeline = this.pipeline
@@ -961,10 +1140,7 @@ export class TtsService extends Service implements TtsServiceApi {
     readonly voice: string
   }> {
     const channel = await this.resolveTargetChannel(requestedChannelId)
-    const parsedConfig = parseDriverConfigForKind(
-      channel.kind,
-      parseStoredConfigJson(channel.configJson),
-    )
+    const parsedConfig = parseChannelDriverConfig(channel)
     const speed = validateSpeedValue(requestedSpeed)
     const voice = this.drivers[channel.kind].resolveVoice(parsedConfig)
     return { channel, parsedConfig, speed, voice }
@@ -1030,14 +1206,7 @@ export class TtsService extends Service implements TtsServiceApi {
         message: 'No active TTS channel is configured',
       })
     }
-    const channel = await findTtsChannelRow(this.serviceCtx.db, channelId)
-    if (channel === null) {
-      throw createTtsError({
-        code: TtsErrorCode.CHANNEL_NOT_FOUND,
-        message: `TTS channel "${channelId}" does not exist`,
-        details: { channelId },
-      })
-    }
+    const channel = await this.requireChannelRow(channelId)
     if (!channel.enabled) {
       throw createTtsError({
         code: TtsErrorCode.CHANNEL_DISABLED,
@@ -1067,7 +1236,10 @@ export class TtsService extends Service implements TtsServiceApi {
         message: 'http-template channels must declare a non-empty endpoint URL',
       })
     }
-    const previewEndpoint = effectiveEndpoint.replaceAll(/\{\{[a-z]+\}\}/g, 'sample')
+    const previewEndpoint = effectiveEndpoint.replaceAll(
+      TEMPLATE_PLACEHOLDER_PATTERN,
+      TEMPLATE_PREVIEW_PLACEHOLDER,
+    )
     await validateTtsEndpointUrl(previewEndpoint, this.ssrfPolicy)
   }
 
@@ -1136,16 +1308,23 @@ export class TtsService extends Service implements TtsServiceApi {
         requiredCapabilities: [TTS_COMMAND_SPEAK_CAPABILITY],
         handler: async (invocation) => {
           if (invocation.signal.aborted) {
-            return { utteranceId: '', queuedSentences: 0 }
+            const emptyResult = createEmptySpeakResult()
+            return {
+              utteranceId: emptyResult.utteranceId,
+              queuedSentences: emptyResult.queuedSentences,
+            }
           }
           // Do not bind queued background playback to the short-lived command invocation signal,
           // which CommandService aborts as soon as this handler returns; teardown is handled by
           // TtsPlaybackPipeline.dispose().
-          const result = await this.speak({
+          const speakResult = await this.speak({
             text: invocation.args.text,
             interrupt: invocation.args.interrupt,
           })
-          return { utteranceId: result.utteranceId, queuedSentences: result.queuedSentences }
+          return {
+            utteranceId: speakResult.utteranceId,
+            queuedSentences: speakResult.queuedSentences,
+          }
         },
       }),
     ]
@@ -1167,7 +1346,7 @@ export class TtsService extends Service implements TtsServiceApi {
       requiredCapabilities: [TTS_SPEAK_CAPABILITY],
       needsApproval: ToolApprovalPolicy.NEVER,
       execute: async (input, runCtx) => {
-        const outcome = await this.speak({
+        const speakResult = await this.speak({
           text: input.text,
           channelId: input.channelId,
           emotion: input.emotion,
@@ -1181,12 +1360,12 @@ export class TtsService extends Service implements TtsServiceApi {
           content: [
             {
               type: ContentBlockType.TEXT,
-              text: `Queued ${String(outcome.queuedSentences)} TTS sentence(s) (${outcome.utteranceId}).`,
+              text: `Queued ${String(speakResult.queuedSentences)} TTS sentence(s) (${speakResult.utteranceId}).`,
             },
           ],
           metadata: {
-            utteranceId: outcome.utteranceId,
-            queuedSentences: outcome.queuedSentences,
+            utteranceId: speakResult.utteranceId,
+            queuedSentences: speakResult.queuedSentences,
           },
         }
       },
@@ -1201,10 +1380,10 @@ export class TtsService extends Service implements TtsServiceApi {
     }
   }
 
-  private handleWebuiServiceChanged(value: unknown): void {
+  private handleWebuiServiceChanged(rawService: unknown): void {
     if (!this.isInitialized) return
-    if (isWebuiTtsSeam(value)) {
-      this.bindToWebui(value)
+    if (isWebuiTtsSeam(rawService)) {
+      this.bindToWebui(rawService)
       return
     }
     this.detachWebui()
@@ -1225,9 +1404,9 @@ export class TtsService extends Service implements TtsServiceApi {
     if (typeof webui.registerExplorerTable === 'function') {
       disposables.push(
         webui.registerExplorerTable({
-          table: 'tts__channels',
-          defaultSortColumn: 'updated_at',
-          defaultSortDirection: 'desc',
+          table: TTS_CHANNELS_TABLE,
+          defaultSortColumn: WEBUI_EXPLORER_SORT_COLUMN,
+          defaultSortDirection: WEBUI_EXPLORER_SORT_DIRECTION,
         }),
       )
     }
@@ -1388,7 +1567,7 @@ export class TtsService extends Service implements TtsServiceApi {
 
   private moderateSpokenText(rawText: string): string | null {
     if (rawText.length === 0) return rawText
-    const runtimeModerator = this.serviceCtx.get('runtime', true) as
+    const runtimeModerator = this.serviceCtx.get(RUNTIME_SERVICE_KEY, true) as
       | {
           readonly moderateOutboundText?: (
             text: string,
@@ -1398,8 +1577,8 @@ export class TtsService extends Service implements TtsServiceApi {
         }
       | undefined
     if (typeof runtimeModerator?.moderateOutboundText === 'function') {
-      const outcome = runtimeModerator.moderateOutboundText(rawText)
-      return outcome.isBlocked ? null : outcome.text
+      const moderationResult = runtimeModerator.moderateOutboundText(rawText)
+      return moderationResult.isBlocked ? null : moderationResult.text
     }
     return this.redactor.redactString(rawText)
   }

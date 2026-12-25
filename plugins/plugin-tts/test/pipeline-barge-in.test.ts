@@ -29,6 +29,7 @@ import {
   createTtsPlugin,
   EDGE_SEC_MS_GEC_VERSION,
   EDGE_TRUSTED_CLIENT_TOKEN,
+  edgeTtsDriver,
   generateSecMsGecToken,
   HttpTemplateBodyType,
   HttpTemplateResponseMode,
@@ -36,8 +37,11 @@ import {
   TTS_EVENT_UTTERANCE_STARTED,
   TtsAudioFormat,
   TtsChannelKind,
+  type TtsChannelRecord,
+  TtsDiskCache,
   type TtsDriver,
   TtsErrorCode,
+  TtsPlaybackPipeline,
   type TtsService,
   type TtsServiceRuntimeOptions,
   type TtsUtteranceEndedEvent,
@@ -49,6 +53,9 @@ import {
 } from '../src/index.ts'
 
 const FAST_WATCHDOG_MS = 80
+const VT_L9_WATCHDOG_MS = 500
+const VT_L9_RESOLVE_LIMIT_MS = 300
+const TEST_REQUEST_TIMEOUT_MS = 5_000
 const FAST_RETRY_BASE_MS = 10
 const FAST_RETRY_MAX_MS = 40
 const LONG_RETRY_BASE_MS = 10_000
@@ -64,16 +71,42 @@ const SHA256_UPPER_HEX_PATTERN = /^[0-9A-F]{64}$/
 
 const SILENT_LOG_DESTINATION = { write: (): void => {} }
 const TEMP_DIR_PREFIX = 'elysia-tts-pipeline-test-'
+const PIN_TEMP_DIR_PREFIX = 'elysia-tts-pin-'
+const VTL4_TEMP_DIR_PREFIX = 'elysia-tts-vtl4-'
+const VTL9_TEMP_DIR_PREFIX = 'elysia-tts-vtl9-'
 const LOOPBACK_HOST = '127.0.0.1'
 const EPHEMERAL_PORT = 0
 const PREFETCH_CONCURRENCY_TWO = 2
 const HTTP_STATUS_OK = 200
+const DEFAULT_VOICE = 'alloy'
+const OPENAI_SPEECH_ENDPOINT = 'https://api.openai.com/v1/audio/speech'
+const TEST_PUBLIC_IP_EXAMPLE = '93.184.216.34'
+const TEST_PUBLIC_IP_EDGE = '204.79.197.200'
 const SYNTH_PAYLOAD_HEADER = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00])
 const EDGE_AUDIO_CHUNK = new Uint8Array([0xff, 0xf3, 0x44, 0xc4, 0x01, 0x02, 0x03, 0x04])
+const EDGE_MP3_SAMPLE_BYTES = new Uint8Array([0xff, 0xfb, 0x90, 0x00])
+const DEDUPE_AUDIO_BYTES = new Uint8Array([0x52, 0x49, 0x46, 0x46, 1, 2, 3, 4])
+const PIN_SAMPLE_BYTES_A = new Uint8Array([1, 2, 3, 4])
+const PIN_SAMPLE_BYTES_B = new Uint8Array([5, 6, 7, 8])
+const BINARY_HEADER_PREFIX_BYTES = 2
 const WAIT_TIMEOUT_MS = 2_000
 const POLL_INTERVAL_MS = 5
 const ASYNC_STOP_DELAY_MS = 30
+const DEDUPE_DELAY_MS = 35
+const PIN_CACHE_MAX_BYTES = 1_024
+const SHA256_HEX_LENGTH = 64
+const EDGE_SKEW_BASE_TIME_MS = 1_760_000_098_000
 const TEST_SPEECH_SPEED = 1.25
+const LOW_PRIORITY = 1
+const HIGH_PRIORITY = 10
+const MAX_SYNTHESIS_RETRIES_TWO = 2
+const VT_L4_MAX_QUEUE_ITEMS = 2
+const VT_L9_MAX_QUEUE_ITEMS = 4
+const PLAYBACK_ID_GEN1_INITIAL = 5
+const PLAYBACK_ID_GEN1_HIGH = 10
+const PLAYBACK_ID_RESTARTED = 1
+const EXECUTOR_GEN_ONE = 1
+const EXECUTOR_GEN_TWO = 2
 const OPENAI_SECRET_REF = `\${secret:tts.openai}`
 const CUSTOM_SECRET_REF = `\${secret:tts.custom}`
 
@@ -86,11 +119,25 @@ interface Deferred<T> {
 function createDeferred<T>(): Deferred<T> {
   let resolve!: (value: T) => void
   let reject!: (error: unknown) => void
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res
-    reject = rej
+  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise
+    reject = rejectPromise
   })
   return { promise, resolve, reject }
+}
+
+function createStaticSuccessDriver(): TtsDriver {
+  return {
+    kind: TtsChannelKind.OPENAI_SPEECH,
+    resolveVoice: () => DEFAULT_VOICE,
+    async synthesize(request) {
+      return {
+        audioBytes: SYNTH_PAYLOAD_HEADER,
+        format: request.format,
+        voice: request.voice,
+      }
+    },
+  }
 }
 
 async function waitForCondition(
@@ -182,7 +229,7 @@ class StubAudioService extends Service implements AudioServiceSeam {
     if (this.isAutoComplete) {
       queueMicrotask(() => {
         this.emitEnded({
-          channel: req.channel === 'music' ? 'music' : 'voice',
+          channel: req.channel,
           url: req.url ?? '',
           reason: 'completed',
         })
@@ -225,8 +272,8 @@ class StubWebuiService extends Service implements WebuiTtsSeam {
   registerRpc<TInput, TOutput>(spec: WebuiTtsRpcSpecLike<TInput, TOutput>): Disposable {
     this.registeredRpcs.push(spec as WebuiTtsRpcSpecLike)
     return () => {
-      const idx = this.registeredRpcs.indexOf(spec as WebuiTtsRpcSpecLike)
-      if (idx >= 0) this.registeredRpcs.splice(idx, 1)
+      const rpcIndex = this.registeredRpcs.indexOf(spec as WebuiTtsRpcSpecLike)
+      if (rpcIndex >= 0) this.registeredRpcs.splice(rpcIndex, 1)
     }
   }
 }
@@ -319,13 +366,13 @@ async function createTtsHarness(options?: HarnessOptions): Promise<TestHarness> 
 }
 
 async function startLocalHttpServer(
-  handler: (req: IncomingMessage, body: string, res: ServerResponse) => void,
+  handler: (request: IncomingMessage, body: string, response: ServerResponse) => void,
 ): Promise<{ readonly port: number; readonly server: Server }> {
-  const server = createServer((req, res) => {
+  const server = createServer((request, response) => {
     const chunks: Buffer[] = []
-    req.on('data', (chunk: Buffer) => chunks.push(chunk))
-    req.on('end', () => {
-      handler(req, Buffer.concat(chunks).toString('utf8'), res)
+    request.on('data', (chunk: Buffer) => chunks.push(chunk))
+    request.on('end', () => {
+      handler(request, Buffer.concat(chunks).toString('utf8'), response)
     })
   })
   await new Promise<void>((resolve) => {
@@ -335,17 +382,140 @@ async function startLocalHttpServer(
   activeServers.push(
     () =>
       new Promise<void>((resolve, reject) => {
-        server.close((err) => (err ? reject(err) : resolve()))
+        server.close((error) => (error ? reject(error) : resolve()))
       }),
   )
   return { port: address.port, server }
 }
 
+async function startLocalWebSocketServer(): Promise<{
+  readonly port: number
+  readonly server: WebSocketServer
+}> {
+  const wsServer = new WebSocketServer({ host: LOOPBACK_HOST, port: EPHEMERAL_PORT })
+  await new Promise<void>((resolve) => {
+    wsServer.once('listening', () => resolve())
+  })
+  const address = wsServer.address() as AddressInfo
+  activeServers.push(
+    () =>
+      new Promise<void>((resolve, reject) => {
+        wsServer.close((error) => (error ? reject(error) : resolve()))
+      }),
+  )
+  return { port: address.port, server: wsServer }
+}
+
 function buildEdgeBinaryAudioFrame(audioPayload: Uint8Array): Buffer {
   const headerBytes = Buffer.from('Path:audio\r\nContent-Type:audio/mpeg\r\n', 'utf8')
-  const lengthPrefix = Buffer.alloc(2)
+  const lengthPrefix = Buffer.alloc(BINARY_HEADER_PREFIX_BYTES)
   lengthPrefix.writeUInt16BE(headerBytes.byteLength, 0)
   return Buffer.concat([lengthPrefix, headerBytes, Buffer.from(audioPayload)])
+}
+
+interface DirectPipelineFixture {
+  readonly pipeline: TtsPlaybackPipeline
+  readonly played: AudioPlayRequestSeam[]
+  readonly stopped: string[]
+  readonly endedEvents: TtsUtteranceEndedEvent[]
+  readonly channel: TtsChannelRecord
+  readonly cleanup: () => Promise<void>
+}
+
+async function createDirectPipelineFixture(options: {
+  readonly tempDirPrefix: string
+  readonly channelId: string
+  readonly channelName: string
+  readonly maxQueueItems: number
+  readonly maxSegmentPlaybackMs?: number
+}): Promise<DirectPipelineFixture> {
+  const cacheDir = await mkdtemp(path.join(os.tmpdir(), options.tempDirPrefix))
+  const cache = new TtsDiskCache({ cacheDir })
+  await cache.init()
+
+  const played: AudioPlayRequestSeam[] = []
+  const stopped: string[] = []
+  const endedEvents: TtsUtteranceEndedEvent[] = []
+  const stubDriver = createStaticSuccessDriver()
+
+  const pipeline = new TtsPlaybackPipeline({
+    audio: {
+      async play(request) {
+        played.push(request)
+      },
+      async stop(channel) {
+        stopped.push(channel)
+      },
+    },
+    cache,
+    drivers: {
+      [TtsChannelKind.OPENAI_SPEECH]: stubDriver,
+      [TtsChannelKind.GPT_SOVITS]: stubDriver,
+      [TtsChannelKind.HTTP_TEMPLATE]: stubDriver,
+      [TtsChannelKind.EDGE_TTS]: stubDriver,
+    },
+    runtimeContext: {
+      resolveSecret: () => undefined,
+      redactor: createSecretRedactor(),
+      ssrfPolicy: {
+        isLoopbackAllowed: true,
+        isPrivateNetworkAllowed: true,
+        isInsecureHttpAllowed: false,
+      },
+      now: () => Date.now(),
+    },
+    prefetchConcurrency: 1,
+    maxQueueItems: options.maxQueueItems,
+    requestTimeoutMs: TEST_REQUEST_TIMEOUT_MS,
+    maxSegmentPlaybackMs: options.maxSegmentPlaybackMs,
+    onUtteranceStarted: () => {},
+    onUtteranceEnded: (event) => endedEvents.push(event),
+  })
+
+  const nowMs = Date.now()
+  const channel: TtsChannelRecord = {
+    id: options.channelId,
+    name: options.channelName,
+    kind: TtsChannelKind.OPENAI_SPEECH,
+    endpoint: OPENAI_SPEECH_ENDPOINT,
+    format: TtsAudioFormat.WAV,
+    enabled: true,
+    configJson: JSON.stringify({ voice: DEFAULT_VOICE }),
+    revision: 1,
+    createdAt: nowMs,
+    updatedAt: nowMs,
+  }
+
+  return {
+    pipeline,
+    played,
+    stopped,
+    endedEvents,
+    channel,
+    cleanup: async () => {
+      await pipeline.dispose()
+      await rm(cacheDir, { recursive: true, force: true })
+    },
+  }
+}
+
+function enqueueSingleSentence(
+  pipeline: TtsPlaybackPipeline,
+  channel: TtsChannelRecord,
+  text: string,
+  signal?: AbortSignal,
+): Promise<{ readonly utteranceId: string; readonly queuedSentences: number }> {
+  return pipeline.enqueue({
+    channel,
+    parsedConfig: { voice: DEFAULT_VOICE },
+    text,
+    sentences: [text],
+    voice: DEFAULT_VOICE,
+    speed: 1,
+    priority: 0,
+    isInterrupt: false,
+    signal,
+  })
 }
 
 afterEach(async () => {
@@ -527,10 +697,10 @@ describe('TtsPlaybackPipeline parallel prefetch, ordering, cache hits, and barge
     expect(observedSignals.get('旧第二句。')?.aborted).toBe(true)
 
     await waitForCondition(
-      () => harness.audio.played.some((item) => item.req.title === '紧急插播！'),
+      () => harness.audio.played.some((entry) => entry.req.title === '紧急插播！'),
       'urgent barge-in utterance plays immediately',
     )
-    const urgentPlay = harness.audio.played.find((item) => item.req.title === '紧急插播！')
+    const urgentPlay = harness.audio.played.find((entry) => entry.req.title === '紧急插播！')
     harness.audio.emitEnded({
       channel: 'voice',
       url: urgentPlay?.req.url ?? '',
@@ -539,7 +709,7 @@ describe('TtsPlaybackPipeline parallel prefetch, ordering, cache hits, and barge
     await harness.tts.waitForIdle()
 
     // No stale segments from oldUtterance may ever reach ctx.audio.play.
-    const playedTitles = harness.audio.played.map((item) => item.req.title)
+    const playedTitles = harness.audio.played.map((entry) => entry.req.title)
     expect(playedTitles).toEqual(['旧第一句。', '紧急插播！'])
     expect(harness.endedEvents).toEqual([
       { utteranceId: oldUtterance.utteranceId, reason: TtsUtteranceEndReason.INTERRUPTED },
@@ -548,31 +718,25 @@ describe('TtsPlaybackPipeline parallel prefetch, ordering, cache hits, and barge
   })
 
   it('supports stopCurrent() preserving queued items and priority ordering', async () => {
-    const simpleDriver: TtsDriver = {
-      kind: TtsChannelKind.OPENAI_SPEECH,
-      resolveVoice: () => 'alloy',
-      async synthesize(req) {
-        return { audioBytes: SYNTH_PAYLOAD_HEADER, format: req.format, voice: req.voice }
-      },
-    }
-
     const harness = await createTtsHarness({
-      runtimeOptions: { driverOverrides: { [TtsChannelKind.OPENAI_SPEECH]: simpleDriver } },
+      runtimeOptions: {
+        driverOverrides: { [TtsChannelKind.OPENAI_SPEECH]: createStaticSuccessDriver() },
+      },
     })
     await harness.tts.createChannel({
       id: 'prio',
       name: 'Priority Channel',
       kind: TtsChannelKind.OPENAI_SPEECH,
       format: TtsAudioFormat.WAV,
-      config: { voice: 'alloy' },
+      config: { voice: DEFAULT_VOICE },
     })
     await harness.tts.setActiveChannel('prio')
 
     await harness.tts.speak({ text: '当前播放。' })
     await waitForCondition(() => harness.audio.played.length === 1, 'initial utterance starts')
 
-    await harness.tts.speak({ text: '低优排队。', priority: 1 })
-    await harness.tts.speak({ text: '高优插队。', priority: 10 })
+    await harness.tts.speak({ text: '低优排队。', priority: LOW_PRIORITY })
+    await harness.tts.speak({ text: '高优插队。', priority: HIGH_PRIORITY })
 
     await harness.tts.stopCurrent()
     await waitForCondition(() => harness.audio.played.length === 2, 'high priority plays next')
@@ -595,24 +759,18 @@ describe('TtsPlaybackPipeline parallel prefetch, ordering, cache hits, and barge
   })
 
   it('stopCurrent() awaits async audio.stop(voice) before launching the next queued utterance', async () => {
-    const simpleDriver: TtsDriver = {
-      kind: TtsChannelKind.OPENAI_SPEECH,
-      resolveVoice: () => 'alloy',
-      async synthesize(req) {
-        return { audioBytes: SYNTH_PAYLOAD_HEADER, format: req.format, voice: req.voice }
-      },
-    }
-
     const harness = await createTtsHarness({
       stopDelayMs: ASYNC_STOP_DELAY_MS,
-      runtimeOptions: { driverOverrides: { [TtsChannelKind.OPENAI_SPEECH]: simpleDriver } },
+      runtimeOptions: {
+        driverOverrides: { [TtsChannelKind.OPENAI_SPEECH]: createStaticSuccessDriver() },
+      },
     })
     await harness.tts.createChannel({
       id: 'stop-order',
       name: 'Stop Order Channel',
       kind: TtsChannelKind.OPENAI_SPEECH,
       format: TtsAudioFormat.WAV,
-      config: { voice: 'alloy' },
+      config: { voice: DEFAULT_VOICE },
     })
     await harness.tts.setActiveChannel('stop-order')
 
@@ -656,7 +814,7 @@ describe('All 4 standardized TTS drivers end-to-end (HTTP + WebSocket)', () => {
         'tts.custom': 'custom-token-real-secret-888',
       },
       runtimeOptions: {
-        dnsLookup: async () => [{ address: '93.184.216.34', family: 4 }],
+        dnsLookup: async () => [{ address: TEST_PUBLIC_IP_EXAMPLE, family: 4 }],
         fetchFn: async (url, init) => {
           if (url.startsWith(`http://${LOOPBACK_HOST}:${String(localGptServer.port)}`)) {
             return globalThis.fetch(url, init)
@@ -782,21 +940,14 @@ describe('All 4 standardized TTS drivers end-to-end (HTTP + WebSocket)', () => {
 
   it('executes edge-tts over a real local WebSocketServer (dynamic port 0) and parses binary audio frames', async () => {
     const receivedFrames: string[] = []
-    const wsServer = new WebSocketServer({ host: LOOPBACK_HOST, port: EPHEMERAL_PORT })
-    await new Promise<void>((resolve) => {
-      wsServer.once('listening', () => resolve())
-    })
-    const address = wsServer.address() as AddressInfo
-    activeServers.push(
-      () =>
-        new Promise<void>((resolve, reject) => {
-          wsServer.close((err) => (err ? reject(err) : resolve()))
-        }),
-    )
+    const { port, server: wsServer } = await startLocalWebSocketServer()
 
     wsServer.on('connection', (socket) => {
-      socket.on('message', (data: RawData) => {
-        const text = typeof data === 'string' ? data : Buffer.from(data as Buffer).toString('utf8')
+      socket.on('message', (rawMessage: RawData) => {
+        const text =
+          typeof rawMessage === 'string'
+            ? rawMessage
+            : Buffer.from(rawMessage as Buffer).toString('utf8')
         receivedFrames.push(text)
         if (text.includes('Path:ssml')) {
           socket.send(buildEdgeBinaryAudioFrame(EDGE_AUDIO_CHUNK), { binary: true })
@@ -810,7 +961,7 @@ describe('All 4 standardized TTS drivers end-to-end (HTTP + WebSocket)', () => {
       id: 'edge-local',
       name: 'Edge Local WS',
       kind: TtsChannelKind.EDGE_TTS,
-      endpoint: `ws://${LOOPBACK_HOST}:${String(address.port)}/edge`,
+      endpoint: `ws://${LOOPBACK_HOST}:${String(port)}/edge`,
       format: TtsAudioFormat.MP3,
       config: { voice: 'zh-CN-XiaoxiaoNeural' },
     })
@@ -835,17 +986,7 @@ describe('All 4 standardized TTS drivers end-to-end (HTTP + WebSocket)', () => {
   it('aborts edge-tts WebSocket cleanly on AbortSignal, supports form templates, and clears active channel on delete', async () => {
     let isServerConnected = false
     let isServerSocketClosed = false
-    const wsServer = new WebSocketServer({ host: LOOPBACK_HOST, port: EPHEMERAL_PORT })
-    await new Promise<void>((resolve) => {
-      wsServer.once('listening', () => resolve())
-    })
-    const address = wsServer.address() as AddressInfo
-    activeServers.push(
-      () =>
-        new Promise<void>((resolve, reject) => {
-          wsServer.close((err) => (err ? reject(err) : resolve()))
-        }),
-    )
+    const { port, server: wsServer } = await startLocalWebSocketServer()
 
     wsServer.on('connection', (socket) => {
       isServerConnected = true
@@ -858,7 +999,7 @@ describe('All 4 standardized TTS drivers end-to-end (HTTP + WebSocket)', () => {
     const harness = await createTtsHarness({
       isAudioAutoComplete: true,
       runtimeOptions: {
-        dnsLookup: async () => [{ address: '93.184.216.34', family: 4 }],
+        dnsLookup: async () => [{ address: TEST_PUBLIC_IP_EXAMPLE, family: 4 }],
         fetchFn: async (_url, init) => {
           receivedFormBodies.push(typeof init.body === 'string' ? init.body : '')
           return new Response(SYNTH_PAYLOAD_HEADER, { status: HTTP_STATUS_OK })
@@ -870,7 +1011,7 @@ describe('All 4 standardized TTS drivers end-to-end (HTTP + WebSocket)', () => {
       id: 'edge-abort',
       name: 'Edge Stall',
       kind: TtsChannelKind.EDGE_TTS,
-      endpoint: `ws://${LOOPBACK_HOST}:${String(address.port)}/stall`,
+      endpoint: `ws://${LOOPBACK_HOST}:${String(port)}/stall`,
       format: TtsAudioFormat.MP3,
     })
 
@@ -1058,7 +1199,7 @@ describe('All 4 standardized TTS drivers end-to-end (HTTP + WebSocket)', () => {
         },
         locale: 'zh-CN',
         session: null,
-        t: (k: string) => k,
+        t: (translationKey: string) => translationKey,
         render: () => [],
       }
 
@@ -1094,16 +1235,10 @@ describe('All 4 standardized TTS drivers end-to-end (HTTP + WebSocket)', () => {
 
 describe('Disconnect recovery, playback watchdog, Edge Sec-MS-GEC, and retry/skip fault tolerance', () => {
   it('immediately unlocks pipeline when audio executor enters error/reconnecting/stopped without audio/ended and recovers subsequent speech', async () => {
-    const simpleDriver: TtsDriver = {
-      kind: TtsChannelKind.OPENAI_SPEECH,
-      resolveVoice: () => 'alloy',
-      async synthesize(req) {
-        return { audioBytes: SYNTH_PAYLOAD_HEADER, format: req.format, voice: req.voice }
-      },
-    }
-
     const harness = await createTtsHarness({
-      runtimeOptions: { driverOverrides: { [TtsChannelKind.OPENAI_SPEECH]: simpleDriver } },
+      runtimeOptions: {
+        driverOverrides: { [TtsChannelKind.OPENAI_SPEECH]: createStaticSuccessDriver() },
+      },
     })
     await harness.tts.createChannel({
       id: 'disconnect-ch',
@@ -1116,7 +1251,7 @@ describe('Disconnect recovery, playback watchdog, Edge Sec-MS-GEC, and retry/ski
     for (const state of ['error', 'reconnecting', 'stopped'] as const) {
       const brokenUtterance = await harness.tts.speak({ text: `断连场景 ${state}。第二句。` })
       await waitForCondition(
-        () => harness.audio.played.some((item) => item.req.title === `断连场景 ${state}。`),
+        () => harness.audio.played.some((entry) => entry.req.title === `断连场景 ${state}。`),
         `segment playing before ${state}`,
       )
 
@@ -1132,10 +1267,10 @@ describe('Disconnect recovery, playback watchdog, Edge Sec-MS-GEC, and retry/ski
     // Subsequent speech after executor comes back online completes normally.
     const recoveredUtterance = await harness.tts.speak({ text: '恢复播报成功。' })
     await waitForCondition(
-      () => harness.audio.played.some((item) => item.req.title === '恢复播报成功。'),
+      () => harness.audio.played.some((entry) => entry.req.title === '恢复播报成功。'),
       'recovered utterance dispatched',
     )
-    const recoveredPlay = harness.audio.played.find((item) => item.req.title === '恢复播报成功。')
+    const recoveredPlay = harness.audio.played.find((entry) => entry.req.title === '恢复播报成功。')
     harness.audio.emitEnded({
       channel: 'voice',
       url: recoveredPlay?.req.url ?? '',
@@ -1149,17 +1284,9 @@ describe('Disconnect recovery, playback watchdog, Edge Sec-MS-GEC, and retry/ski
   })
 
   it('releases hung playback via watchdog timeout, issues audio.stop(voice), and advances to the next sentence', async () => {
-    const simpleDriver: TtsDriver = {
-      kind: TtsChannelKind.OPENAI_SPEECH,
-      resolveVoice: () => 'alloy',
-      async synthesize(req) {
-        return { audioBytes: SYNTH_PAYLOAD_HEADER, format: req.format, voice: req.voice }
-      },
-    }
-
     const harness = await createTtsHarness({
       runtimeOptions: {
-        driverOverrides: { [TtsChannelKind.OPENAI_SPEECH]: simpleDriver },
+        driverOverrides: { [TtsChannelKind.OPENAI_SPEECH]: createStaticSuccessDriver() },
         maxSegmentPlaybackMs: FAST_WATCHDOG_MS,
       },
     })
@@ -1253,7 +1380,7 @@ describe('Disconnect recovery, playback watchdog, Edge Sec-MS-GEC, and retry/ski
       isAudioAutoComplete: true,
       runtimeOptions: {
         now: () => KNOWN_GEC_TIMESTAMP_MS,
-        dnsLookup: async () => [{ address: '204.79.197.200', family: 4 }],
+        dnsLookup: async () => [{ address: TEST_PUBLIC_IP_EDGE, family: 4 }],
         createWebSocket: createMockEdgeSocket,
       },
     })
@@ -1329,7 +1456,7 @@ describe('Disconnect recovery, playback watchdog, Edge Sec-MS-GEC, and retry/ski
       isAudioAutoComplete: true,
       runtimeOptions: {
         driverOverrides: { [TtsChannelKind.OPENAI_SPEECH]: flakyDriver },
-        maxSynthesisRetries: 2,
+        maxSynthesisRetries: MAX_SYNTHESIS_RETRIES_TWO,
         synthesisRetryBaseMs: FAST_RETRY_BASE_MS,
         synthesisRetryMaxMs: FAST_RETRY_MAX_MS,
       },
@@ -1385,7 +1512,7 @@ describe('Disconnect recovery, playback watchdog, Edge Sec-MS-GEC, and retry/ski
             },
           },
         },
-        maxSynthesisRetries: 2,
+        maxSynthesisRetries: MAX_SYNTHESIS_RETRIES_TWO,
         synthesisRetryBaseMs: LONG_RETRY_BASE_MS,
         synthesisRetryMaxMs: LONG_RETRY_BASE_MS,
       },
@@ -1423,14 +1550,14 @@ describe('Disconnect recovery, playback watchdog, Edge Sec-MS-GEC, and retry/ski
         driverOverrides: {
           [TtsChannelKind.OPENAI_SPEECH]: {
             kind: TtsChannelKind.OPENAI_SPEECH,
-            resolveVoice: () => 'alloy',
+            resolveVoice: () => DEFAULT_VOICE,
             async synthesize() {
               synthCount += 1
-              await new Promise((resolve) => setTimeout(resolve, 35))
+              await new Promise((resolve) => setTimeout(resolve, DEDUPE_DELAY_MS))
               return {
-                audioBytes: new Uint8Array([0x52, 0x49, 0x46, 0x46, 1, 2, 3, 4]),
+                audioBytes: DEDUPE_AUDIO_BYTES,
                 format: TtsAudioFormat.WAV,
-                voice: 'alloy',
+                voice: DEFAULT_VOICE,
               }
             },
           },
@@ -1451,29 +1578,26 @@ describe('Disconnect recovery, playback watchdog, Edge Sec-MS-GEC, and retry/ski
     expect(dedupeHarness.audio.played).toHaveLength(2)
 
     // 2. Cache pin prevents LRU eviction of an actively playing file
-    const { TtsDiskCache } = await import('../src/cache.ts')
-    const pinCacheDir = await mkdtemp(path.join(os.tmpdir(), 'elysia-tts-pin-'))
+    const pinCacheDir = await mkdtemp(path.join(os.tmpdir(), PIN_TEMP_DIR_PREFIX))
     const pinCache = new TtsDiskCache({
       cacheDir: pinCacheDir,
       maxCacheEntries: 1,
-      maxCacheBytes: 1024,
+      maxCacheBytes: PIN_CACHE_MAX_BYTES,
     })
     await pinCache.init()
-    const keyA = 'a'.repeat(64)
-    const keyB = 'b'.repeat(64)
-    const pathA = await pinCache.put(keyA, TtsAudioFormat.WAV, new Uint8Array([1, 2, 3, 4]))
+    const keyA = 'a'.repeat(SHA256_HEX_LENGTH)
+    const keyB = 'b'.repeat(SHA256_HEX_LENGTH)
+    const pathA = await pinCache.put(keyA, TtsAudioFormat.WAV, PIN_SAMPLE_BYTES_A)
     const unpinA = pinCache.pin(pathA)
-    await pinCache.put(keyB, TtsAudioFormat.WAV, new Uint8Array([5, 6, 7, 8]))
+    await pinCache.put(keyB, TtsAudioFormat.WAV, PIN_SAMPLE_BYTES_B)
     // Key A must survive despite maxCacheEntries=1 because it is pinned!
     expect(await pinCache.get(keyA, TtsAudioFormat.WAV)).toBe(pathA)
     unpinA()
     await rm(pinCacheDir, { recursive: true, force: true })
 
     // 3. Edge TTS retries once with +5s Sec-MS-GEC timestamp on 403 handshake failure
-    const { edgeTtsDriver } = await import('../src/drivers/edge-tts.ts')
     const seenUrls: string[] = []
-    const baseTimeMs = 1_760_000_098_000 // 2 seconds before a 300s GEC bucket boundary (mod 300 = 298)
-    const result = await edgeTtsDriver.synthesize(
+    const synthesisResult = await edgeTtsDriver.synthesize(
       {
         channel: {
           id: 'edge-skew',
@@ -1484,8 +1608,8 @@ describe('Disconnect recovery, playback watchdog, Edge Sec-MS-GEC, and retry/ski
           configJson: '{}',
           revision: 1,
           enabled: true,
-          createdAt: baseTimeMs,
-          updatedAt: baseTimeMs,
+          createdAt: EDGE_SKEW_BASE_TIME_MS,
+          updatedAt: EDGE_SKEW_BASE_TIME_MS,
         },
         parsedConfig: { voice: 'zh-CN-XiaoxiaoNeural', shouldAttachSecMsGec: true },
         text: '测试时钟偏移',
@@ -1493,7 +1617,7 @@ describe('Disconnect recovery, playback watchdog, Edge Sec-MS-GEC, and retry/ski
         speed: 1,
         format: TtsAudioFormat.MP3,
         signal: new AbortController().signal,
-        timeoutMs: 5_000,
+        timeoutMs: TEST_REQUEST_TIMEOUT_MS,
       },
       {
         resolveSecret: () => undefined,
@@ -1503,8 +1627,8 @@ describe('Disconnect recovery, playback watchdog, Edge Sec-MS-GEC, and retry/ski
           isPrivateNetworkAllowed: true,
           isInsecureHttpAllowed: false,
         },
-        dnsLookup: async () => [{ address: '204.79.197.200', family: 4 }],
-        now: () => baseTimeMs,
+        dnsLookup: async () => [{ address: TEST_PUBLIC_IP_EDGE, family: 4 }],
+        now: () => EDGE_SKEW_BASE_TIME_MS,
         createWebSocket: (url) => {
           seenUrls.push(url)
           const handlers = new Map<string, (...args: unknown[]) => void>()
@@ -1516,10 +1640,12 @@ describe('Disconnect recovery, playback watchdog, Edge Sec-MS-GEC, and retry/ski
             }
             handlers.get('open')?.()
             const audioHeader = new TextEncoder().encode('Path:audio\r\n')
-            const binFrame = new Uint8Array(2 + audioHeader.length + 4)
+            const binFrame = new Uint8Array(
+              BINARY_HEADER_PREFIX_BYTES + audioHeader.length + EDGE_MP3_SAMPLE_BYTES.length,
+            )
             new DataView(binFrame.buffer).setUint16(0, audioHeader.length, false)
-            binFrame.set(audioHeader, 2)
-            binFrame.set([0xff, 0xfb, 0x90, 0x00], 2 + audioHeader.length)
+            binFrame.set(audioHeader, BINARY_HEADER_PREFIX_BYTES)
+            binFrame.set(EDGE_MP3_SAMPLE_BYTES, BINARY_HEADER_PREFIX_BYTES + audioHeader.length)
             handlers.get('message')?.(binFrame, true)
             handlers.get('message')?.('Path:turn.end\r\n\r\n', false)
           })
@@ -1538,6 +1664,133 @@ describe('Disconnect recovery, playback watchdog, Edge Sec-MS-GEC, and retry/ski
     )
     expect(seenUrls).toHaveLength(2)
     expect(seenUrls[0]).not.toBe(seenUrls[1])
-    expect(result.audioBytes.byteLength).toBe(4)
+    expect(synthesisResult.audioBytes.byteLength).toBe(EDGE_MP3_SAMPLE_BYTES.byteLength)
+  })
+
+  it('VT-L4: immediately removes an aborted queued non-active utterance without interrupting active playback', async () => {
+    const fixture = await createDirectPipelineFixture({
+      tempDirPrefix: VTL4_TEMP_DIR_PREFIX,
+      channelId: 'vtl4-ch',
+      channelName: 'VT-L4 Channel',
+      maxQueueItems: VT_L4_MAX_QUEUE_ITEMS,
+    })
+    const { pipeline, played, stopped, endedEvents, channel } = fixture
+
+    try {
+      const active = await enqueueSingleSentence(pipeline, channel, '正在播放。')
+      await waitForCondition(() => played.length === 1, 'active utterance begins playing')
+
+      const queuedAbort = new AbortController()
+      await enqueueSingleSentence(pipeline, channel, '排队待取消。', queuedAbort.signal)
+      await enqueueSingleSentence(pipeline, channel, '排队保留。')
+      expect(pipeline.queuedCount).toBe(VT_L4_MAX_QUEUE_ITEMS)
+
+      // Abort the queued non-active utterance: capacity frees immediately without stopping active.
+      queuedAbort.abort()
+      expect(pipeline.queuedCount).toBe(1)
+      expect(stopped).toHaveLength(0)
+
+      // A replacement utterance fits immediately because the aborted item was removed.
+      await enqueueSingleSentence(pipeline, channel, '新补位。')
+      expect(pipeline.queuedCount).toBe(VT_L4_MAX_QUEUE_ITEMS)
+
+      pipeline.handleAudioEnded({
+        channel: 'voice',
+        url: played[0]?.url ?? '',
+        reason: 'completed',
+      })
+      await waitForCondition(() => played.length === 2, 'retained queued utterance plays')
+      pipeline.handleAudioEnded({
+        channel: 'voice',
+        url: played[1]?.url ?? '',
+        reason: 'completed',
+      })
+      await waitForCondition(() => played.length === 3, 'replacement utterance plays')
+      pipeline.handleAudioEnded({
+        channel: 'voice',
+        url: played[2]?.url ?? '',
+        reason: 'completed',
+      })
+      await pipeline.waitForIdle()
+
+      expect(played.map((playedRequest) => playedRequest.title)).toEqual([
+        '正在播放。',
+        '排队保留。',
+        '新补位。',
+      ])
+      expect(endedEvents[0]).toEqual({
+        utteranceId: active.utteranceId,
+        reason: TtsUtteranceEndReason.COMPLETED,
+      })
+    } finally {
+      await fixture.cleanup()
+    }
+  })
+
+  it('VT-L9: resets lastEndedPlaybackId on idle handleExecutorDisconnected() and on executorGeneration change', async () => {
+    const fixture = await createDirectPipelineFixture({
+      tempDirPrefix: VTL9_TEMP_DIR_PREFIX,
+      channelId: 'vtl9-ch',
+      channelName: 'VT-L9 Channel',
+      maxQueueItems: VT_L9_MAX_QUEUE_ITEMS,
+      maxSegmentPlaybackMs: VT_L9_WATCHDOG_MS,
+    })
+    const { pipeline, played, channel } = fixture
+
+    try {
+      // 1. Advance watermark to playbackId=5 in generation 1.
+      await enqueueSingleSentence(pipeline, channel, 'Gen1.')
+      await waitForCondition(() => played.length === 1, 'gen1 utterance starts')
+      pipeline.handleAudioEnded({
+        channel: 'voice',
+        url: played[0]?.url ?? '',
+        reason: 'completed',
+        playbackId: PLAYBACK_ID_GEN1_INITIAL,
+        executorGeneration: EXECUTOR_GEN_ONE,
+      })
+      await pipeline.waitForIdle()
+
+      // 2. Executor disconnects while idle; restarted playbackId=1 must resolve immediately.
+      pipeline.handleExecutorDisconnected('executor restarted while idle')
+      await enqueueSingleSentence(pipeline, channel, 'AfterIdleDisconnect.')
+      await waitForCondition(() => played.length === 2, 'post-disconnect utterance starts')
+      const disconnectStartMs = Date.now()
+      pipeline.handleAudioEnded({
+        channel: 'voice',
+        url: played[1]?.url ?? '',
+        reason: 'completed',
+        playbackId: PLAYBACK_ID_RESTARTED,
+        executorGeneration: EXECUTOR_GEN_ONE,
+      })
+      await pipeline.waitForIdle()
+      expect(Date.now() - disconnectStartMs).toBeLessThan(VT_L9_RESOLVE_LIMIT_MS)
+
+      // 3. Bump watermark to playbackId=10 in generation 1, then deliver generation 2 playbackId=1.
+      await enqueueSingleSentence(pipeline, channel, 'Gen1High.')
+      await waitForCondition(() => played.length === 3, 'gen1 high watermark starts')
+      pipeline.handleAudioEnded({
+        channel: 'voice',
+        url: played[2]?.url ?? '',
+        reason: 'completed',
+        playbackId: PLAYBACK_ID_GEN1_HIGH,
+        executorGeneration: EXECUTOR_GEN_ONE,
+      })
+      await pipeline.waitForIdle()
+
+      await enqueueSingleSentence(pipeline, channel, 'Gen2Restart.')
+      await waitForCondition(() => played.length === 4, 'gen2 utterance starts')
+      const genBumpStartMs = Date.now()
+      pipeline.handleAudioEnded({
+        channel: 'voice',
+        url: played[3]?.url ?? '',
+        reason: 'completed',
+        playbackId: PLAYBACK_ID_RESTARTED,
+        executorGeneration: EXECUTOR_GEN_TWO,
+      })
+      await pipeline.waitForIdle()
+      expect(Date.now() - genBumpStartMs).toBeLessThan(VT_L9_RESOLVE_LIMIT_MS)
+    } finally {
+      await fixture.cleanup()
+    }
   })
 })

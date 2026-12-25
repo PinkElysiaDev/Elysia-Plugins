@@ -5,11 +5,13 @@ import path from 'node:path'
 import { ElysiaError } from '@elysia-ai/kernel'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
+  computeChannelCacheFingerprint,
   computeTtsCacheKey,
   resolveSafeCacheFilePath,
   sanitizeTtsText,
   splitTtsSentences,
   TtsAudioFormat,
+  TtsChannelKind,
   TtsDiskCache,
   TtsErrorCode,
 } from '../src/index.ts'
@@ -17,9 +19,14 @@ import {
 const TEMP_DIR_PREFIX = 'elysia-tts-cache-test-'
 const MAX_TRUNCATED_LENGTH = 12
 const SHORT_SENTENCE_LIMIT = 14
+const MIN_LONG_CLAUSE_SEGMENTS = 3
+const SHORT_KEY_LENGTH = 63
+const NULL_BYTE_KEY_PREFIX_LENGTH = 60
 const CACHE_BYTE_BUDGET_TWO_ITEMS = 220
 const CACHE_ENTRY_PAYLOAD_BYTES = 100
 const OVERSIZED_PAYLOAD_BYTES = 260
+const STALE_TEMP_BYTES = 16
+const SMALL_ENTRY_BYTES = 32
 const MAX_ENTRIES_TWO = 2
 const INITIAL_CLOCK_MS = 1_735_000_000_000
 const CLOCK_STEP_MS = 1_000
@@ -27,23 +34,37 @@ const FILL_BYTE_A = 0x41
 const FILL_BYTE_B = 0x42
 const FILL_BYTE_C = 0x43
 const FILL_BYTE_D = 0x44
+const SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/
+const SYMLINK_TYPE_WIN32 = 'junction'
+const SYMLINK_TYPE_POSIX = 'dir'
 
 const createdTempDirs: string[] = []
 
 async function createTempCacheDir(): Promise<string> {
-  const dir = await mkdtemp(path.join(os.tmpdir(), TEMP_DIR_PREFIX))
-  createdTempDirs.push(dir)
-  return dir
+  const tempDir = await mkdtemp(path.join(os.tmpdir(), TEMP_DIR_PREFIX))
+  createdTempDirs.push(tempDir)
+  return tempDir
 }
 
-function makeBytes(length: number, fillByte: number): Uint8Array {
+function createFilledBytes(length: number, fillByte: number): Uint8Array {
   return new Uint8Array(length).fill(fillByte)
+}
+
+function buildTestCacheKey(text: string, format: TtsAudioFormat = TtsAudioFormat.WAV): string {
+  return computeTtsCacheKey({
+    channelId: 'ch',
+    revision: 1,
+    voice: 'v',
+    format,
+    speed: 1,
+    text,
+  })
 }
 
 async function isFilePresent(filePath: string): Promise<boolean> {
   try {
-    const info = await stat(filePath)
-    return info.isFile()
+    const fileStat = await stat(filePath)
+    return fileStat.isFile()
   } catch {
     return false
   }
@@ -51,9 +72,9 @@ async function isFilePresent(filePath: string): Promise<boolean> {
 
 afterEach(async () => {
   while (createdTempDirs.length > 0) {
-    const dir = createdTempDirs.pop()
-    if (dir !== undefined) {
-      await rm(dir, { recursive: true, force: true })
+    const tempDir = createdTempDirs.pop()
+    if (tempDir !== undefined) {
+      await rm(tempDir, { recursive: true, force: true })
     }
   }
 })
@@ -104,7 +125,7 @@ describe('sanitizeTtsText and splitTtsSentences', () => {
   it('breaks overlong sentences on secondary delimiters and hard boundaries', () => {
     const longClause = '今天天气非常不错，适合大家一起听歌聊天，顺便测试一下长句切分效果'
     const segments = splitTtsSentences(longClause, { maxSentenceLength: SHORT_SENTENCE_LIMIT })
-    expect(segments.length).toBeGreaterThanOrEqual(3)
+    expect(segments.length).toBeGreaterThanOrEqual(MIN_LONG_CLAUSE_SEGMENTS)
     for (const segment of segments) {
       expect(Array.from(segment).length).toBeLessThanOrEqual(SHORT_SENTENCE_LIMIT)
     }
@@ -113,7 +134,7 @@ describe('sanitizeTtsText and splitTtsSentences', () => {
 
 describe('TtsDiskCache (SHA-256 atomic writes, path containment, and LRU eviction)', () => {
   it('computes deterministic SHA-256 keys sensitive to channel revision, voice, speed, and text', () => {
-    const baseKey = computeTtsCacheKey({
+    const baseParams = {
       channelId: 'ch-1',
       revision: 1,
       voice: 'alloy',
@@ -121,39 +142,59 @@ describe('TtsDiskCache (SHA-256 atomic writes, path containment, and LRU evictio
       speed: 1,
       emotion: 'happy',
       text: '你好世界',
-    })
-    const sameKey = computeTtsCacheKey({
-      channelId: 'ch-1',
-      revision: 1,
-      voice: 'alloy',
-      format: TtsAudioFormat.WAV,
-      speed: 1,
-      emotion: 'happy',
-      text: '你好世界',
-    })
-    const bumpedRevKey = computeTtsCacheKey({
-      channelId: 'ch-1',
-      revision: 2,
-      voice: 'alloy',
-      format: TtsAudioFormat.WAV,
-      speed: 1,
-      emotion: 'happy',
-      text: '你好世界',
-    })
-    const differentEmotionKey = computeTtsCacheKey({
-      channelId: 'ch-1',
-      revision: 1,
-      voice: 'alloy',
-      format: TtsAudioFormat.WAV,
-      speed: 1,
-      emotion: 'sad',
-      text: '你好世界',
-    })
+    }
+    const baseKey = computeTtsCacheKey(baseParams)
+    const sameKey = computeTtsCacheKey({ ...baseParams })
+    const bumpedRevKey = computeTtsCacheKey({ ...baseParams, revision: 2 })
+    const differentEmotionKey = computeTtsCacheKey({ ...baseParams, emotion: 'sad' })
 
     expect(baseKey).toBe(sameKey)
-    expect(baseKey).toMatch(/^[0-9a-f]{64}$/)
+    expect(baseKey).toMatch(SHA256_HEX_PATTERN)
     expect(bumpedRevKey).not.toBe(baseKey)
     expect(differentEmotionKey).not.toBe(baseKey)
+  })
+
+  it('computes channel cache fingerprints sensitive to kind, endpoint, createdAt, and canonical configJson', () => {
+    const baseChannel = {
+      id: 'ch-fp',
+      name: 'Fingerprint Channel',
+      kind: TtsChannelKind.OPENAI_SPEECH,
+      endpoint: 'https://api.openai.com/v1/audio/speech',
+      format: TtsAudioFormat.WAV,
+      enabled: true,
+      configJson: JSON.stringify({ model: 'tts-1', voice: 'alloy' }),
+      revision: 1,
+      createdAt: INITIAL_CLOCK_MS,
+      updatedAt: INITIAL_CLOCK_MS,
+    }
+    const reorderedConfigChannel = {
+      ...baseChannel,
+      configJson: JSON.stringify({ voice: 'alloy', model: 'tts-1' }),
+    }
+    const recreatedChannel = {
+      ...baseChannel,
+      createdAt: INITIAL_CLOCK_MS + CLOCK_STEP_MS,
+    }
+    const changedModelChannel = {
+      ...baseChannel,
+      configJson: JSON.stringify({ model: 'gpt-4o-mini-tts', voice: 'alloy' }),
+    }
+    const changedEndpointChannel = {
+      ...baseChannel,
+      endpoint: 'https://proxy.example.com/v1/audio/speech',
+    }
+    const changedKindChannel = {
+      ...baseChannel,
+      kind: TtsChannelKind.HTTP_TEMPLATE,
+    }
+
+    const baseFingerprint = computeChannelCacheFingerprint(baseChannel)
+    expect(baseFingerprint).toMatch(SHA256_HEX_PATTERN)
+    expect(computeChannelCacheFingerprint(reorderedConfigChannel)).toBe(baseFingerprint)
+    expect(computeChannelCacheFingerprint(recreatedChannel)).not.toBe(baseFingerprint)
+    expect(computeChannelCacheFingerprint(changedModelChannel)).not.toBe(baseFingerprint)
+    expect(computeChannelCacheFingerprint(changedEndpointChannel)).not.toBe(baseFingerprint)
+    expect(computeChannelCacheFingerprint(changedKindChannel)).not.toBe(baseFingerprint)
   })
 
   it('blocks path traversal and malformed keys via resolveSafeCacheFilePath', async () => {
@@ -161,9 +202,9 @@ describe('TtsDiskCache (SHA-256 atomic writes, path containment, and LRU evictio
     const badKeys = [
       '../../etc/passwd',
       '../escape',
-      'a'.repeat(63),
-      `${'a'.repeat(63)}Z`,
-      `${'a'.repeat(60)}\0.wav`,
+      'a'.repeat(SHORT_KEY_LENGTH),
+      `${'a'.repeat(SHORT_KEY_LENGTH)}Z`,
+      `${'a'.repeat(NULL_BYTE_KEY_PREFIX_LENGTH)}\0.wav`,
     ]
 
     for (const badKey of badKeys) {
@@ -191,40 +232,19 @@ describe('TtsDiskCache (SHA-256 atomic writes, path containment, and LRU evictio
     })
     await cache.init()
 
-    const keyA = computeTtsCacheKey({
-      channelId: 'ch',
-      revision: 1,
-      voice: 'v',
-      format: TtsAudioFormat.WAV,
-      speed: 1,
-      text: 'A',
-    })
-    const keyB = computeTtsCacheKey({
-      channelId: 'ch',
-      revision: 1,
-      voice: 'v',
-      format: TtsAudioFormat.WAV,
-      speed: 1,
-      text: 'B',
-    })
-    const keyC = computeTtsCacheKey({
-      channelId: 'ch',
-      revision: 1,
-      voice: 'v',
-      format: TtsAudioFormat.WAV,
-      speed: 1,
-      text: 'C',
-    })
+    const keyA = buildTestCacheKey('A')
+    const keyB = buildTestCacheKey('B')
+    const keyC = buildTestCacheKey('C')
 
     const pathA = await cache.put(
       keyA,
       TtsAudioFormat.WAV,
-      makeBytes(CACHE_ENTRY_PAYLOAD_BYTES, FILL_BYTE_A),
+      createFilledBytes(CACHE_ENTRY_PAYLOAD_BYTES, FILL_BYTE_A),
     )
     const pathB = await cache.put(
       keyB,
       TtsAudioFormat.WAV,
-      makeBytes(CACHE_ENTRY_PAYLOAD_BYTES, FILL_BYTE_B),
+      createFilledBytes(CACHE_ENTRY_PAYLOAD_BYTES, FILL_BYTE_B),
     )
 
     // Touch A so B becomes the least-recently-used item before writing C.
@@ -232,7 +252,7 @@ describe('TtsDiskCache (SHA-256 atomic writes, path containment, and LRU evictio
     const pathC = await cache.put(
       keyC,
       TtsAudioFormat.WAV,
-      makeBytes(CACHE_ENTRY_PAYLOAD_BYTES, FILL_BYTE_C),
+      createFilledBytes(CACHE_ENTRY_PAYLOAD_BYTES, FILL_BYTE_C),
     )
 
     expect(await isFilePresent(pathA)).toBe(true)
@@ -242,15 +262,15 @@ describe('TtsDiskCache (SHA-256 atomic writes, path containment, and LRU evictio
     expect(new Uint8Array(await readFile(pathC))[0]).toBe(FILL_BYTE_C)
 
     const stats = cache.getStats()
-    expect(stats.entryCount).toBe(2)
-    expect(stats.totalBytes).toBe(CACHE_ENTRY_PAYLOAD_BYTES * 2)
+    expect(stats.entryCount).toBe(MAX_ENTRIES_TWO)
+    expect(stats.totalBytes).toBe(CACHE_ENTRY_PAYLOAD_BYTES * MAX_ENTRIES_TWO)
     expect(stats.totalBytes).toBeLessThanOrEqual(CACHE_BYTE_BUDGET_TWO_ITEMS)
   })
 
   it('evicts by entry count limit, cleans stale .tmp files, and rejects oversized/empty items', async () => {
     const cacheDir = await createTempCacheDir()
     const staleTempPath = path.join(cacheDir, '.stale.1234.tmp')
-    await writeFile(staleTempPath, makeBytes(16, FILL_BYTE_A))
+    await writeFile(staleTempPath, createFilledBytes(STALE_TEMP_BYTES, FILL_BYTE_A))
 
     const cache = new TtsDiskCache({
       cacheDir,
@@ -262,14 +282,7 @@ describe('TtsDiskCache (SHA-256 atomic writes, path containment, and LRU evictio
 
     await expect(
       cache.put(
-        computeTtsCacheKey({
-          channelId: 'ch',
-          revision: 1,
-          voice: 'v',
-          format: TtsAudioFormat.MP3,
-          speed: 1,
-          text: 'empty',
-        }),
+        buildTestCacheKey('empty', TtsAudioFormat.MP3),
         TtsAudioFormat.MP3,
         new Uint8Array(0),
       ),
@@ -277,38 +290,23 @@ describe('TtsDiskCache (SHA-256 atomic writes, path containment, and LRU evictio
 
     await expect(
       cache.put(
-        computeTtsCacheKey({
-          channelId: 'ch',
-          revision: 1,
-          voice: 'v',
-          format: TtsAudioFormat.MP3,
-          speed: 1,
-          text: 'huge',
-        }),
+        buildTestCacheKey('huge', TtsAudioFormat.MP3),
         TtsAudioFormat.MP3,
-        makeBytes(OVERSIZED_PAYLOAD_BYTES, FILL_BYTE_D),
+        createFilledBytes(OVERSIZED_PAYLOAD_BYTES, FILL_BYTE_D),
       ),
     ).rejects.toMatchObject({ code: TtsErrorCode.CACHE_IO_ERROR })
 
-    const texts = ['one', 'two', 'three'] as const
-    const keys = texts.map((text) =>
-      computeTtsCacheKey({
-        channelId: 'ch',
-        revision: 1,
-        voice: 'v',
-        format: TtsAudioFormat.MP3,
-        speed: 1,
-        text,
-      }),
-    )
-    for (const key of keys) {
-      await cache.put(key, TtsAudioFormat.MP3, makeBytes(32, FILL_BYTE_A))
+    const keyOne = buildTestCacheKey('one', TtsAudioFormat.MP3)
+    const keyTwo = buildTestCacheKey('two', TtsAudioFormat.MP3)
+    const keyThree = buildTestCacheKey('three', TtsAudioFormat.MP3)
+    for (const key of [keyOne, keyTwo, keyThree]) {
+      await cache.put(key, TtsAudioFormat.MP3, createFilledBytes(SMALL_ENTRY_BYTES, FILL_BYTE_A))
     }
 
     expect(cache.getStats().entryCount).toBe(MAX_ENTRIES_TWO)
-    expect(await cache.get(keys[0] ?? '', TtsAudioFormat.MP3)).toBeNull()
-    expect(await cache.get(keys[1] ?? '', TtsAudioFormat.MP3)).not.toBeNull()
-    expect(await cache.get(keys[2] ?? '', TtsAudioFormat.MP3)).not.toBeNull()
+    expect(await cache.get(keyOne, TtsAudioFormat.MP3)).toBeNull()
+    expect(await cache.get(keyTwo, TtsAudioFormat.MP3)).not.toBeNull()
+    expect(await cache.get(keyThree, TtsAudioFormat.MP3)).not.toBeNull()
 
     const diskFiles = await readdir(cacheDir)
     expect(diskFiles.length).toBe(MAX_ENTRIES_TWO)
@@ -320,7 +318,11 @@ describe('TtsDiskCache (SHA-256 atomic writes, path containment, and LRU evictio
     const realTargetDir = path.join(baseDir, 'real-cache-root')
     const linkDir = path.join(baseDir, 'link-cache-root')
     await mkdir(realTargetDir, { recursive: true })
-    await symlink(realTargetDir, linkDir, process.platform === 'win32' ? 'junction' : 'dir')
+    await symlink(
+      realTargetDir,
+      linkDir,
+      process.platform === 'win32' ? SYMLINK_TYPE_WIN32 : SYMLINK_TYPE_POSIX,
+    )
 
     const canonicalRealRoot = realpathSync(realTargetDir)
     const nestedViaLink = path.join(linkDir, 'tts')
@@ -338,7 +340,11 @@ describe('TtsDiskCache (SHA-256 atomic writes, path containment, and LRU evictio
       speed: 1,
       text: 'symlink canonical test',
     })
-    const savedPath = await cache.put(cacheKey, TtsAudioFormat.WAV, makeBytes(32, FILL_BYTE_A))
+    const savedPath = await cache.put(
+      cacheKey,
+      TtsAudioFormat.WAV,
+      createFilledBytes(SMALL_ENTRY_BYTES, FILL_BYTE_A),
+    )
     expect(savedPath).toBe(path.join(expectedCanonicalDir, `${cacheKey}.wav`))
     expect(resolveSafeCacheFilePath(nestedViaLink, cacheKey, TtsAudioFormat.WAV)).toBe(savedPath)
   })

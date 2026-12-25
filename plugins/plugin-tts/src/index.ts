@@ -12,6 +12,7 @@ import { TtsService } from './service.ts'
 
 export {
   BYTES_PER_MIB,
+  computeChannelCacheFingerprint,
   computeTtsCacheKey,
   resolveSafeCacheFilePath,
   type TtsCacheKeyParams,
