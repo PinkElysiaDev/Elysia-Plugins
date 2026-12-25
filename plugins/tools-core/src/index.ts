@@ -74,9 +74,15 @@ export const TOOLS_CORE_PACKAGE_NAME = '@elysia-ai/plugin-tools-core' as const
 export const TOOLS_CORE_PLUGIN_NAME = 'tools-core' as const
 
 const MIN_CONFIG_STRING_LENGTH = 1
+const MIN_SPILL_READ_BYTES = 1
 const INVALID_TIMEZONE_ERROR_MESSAGE = '无效的时区名称（例如 Asia/Shanghai）'
 const DIRECT_CONVERSATION_KEY_PREFIX = 'dm:'
+const AGENT_SERVICE_KEY = 'agent' as const
+const MEMORY_SERVICE_KEY = 'memory' as const
+const SPILLS_PROPERTY_KEY = 'spills' as const
 const PERMISSIONS_SERVICE_KEY = 'permissions' as const
+const TOOLS_CORE_MEMORY_ADDON_NAME = 'tools-core:memory-addon' as const
+const TOOLS_CORE_MEMORY_TOOLS_EFFECT_LABEL = 'tools-core:memory-tools'
 const TOOLS_CORE_PERMISSIONS_ADDON_NAME = 'tools-core:permissions' as const
 const TOOLS_CORE_CAPABILITIES_EFFECT_LABEL = 'tools-core:capabilities'
 const DEFAULT_TOOL_CAPABILITY_TIER: PermissionsCapabilityDefaultTier = 'member'
@@ -156,6 +162,11 @@ const EXEC_CAPABILITY_SPEC: PermissionsCapabilitySpec = Object.freeze({
   description: 'Execute sandboxed OS commands via opt-in core.exec (shell=false, admin approval)',
   defaultTier: ADMIN_TOOL_CAPABILITY_TIER,
 })
+
+const MEMORY_TOOL_CAPABILITY_SPECS: readonly PermissionsCapabilitySpec[] = Object.freeze([
+  MEMORY_RECALL_CAPABILITY_SPEC,
+  MEMORY_SAVE_CAPABILITY_SPEC,
+])
 
 /**
  * Zod v4 configuration schema for the `@elysia-ai/plugin-tools-core` plugin.
@@ -278,7 +289,7 @@ export const ToolsCoreConfigSchema = z
         defaultMaxBytes: z
           .number()
           .int()
-          .min(1)
+          .min(MIN_SPILL_READ_BYTES)
           .max(MAX_SPILL_READ_BYTES)
           .default(DEFAULT_SPILL_READ_BYTES)
           .meta({
@@ -291,7 +302,7 @@ export const ToolsCoreConfigSchema = z
         maxBytesLimit: z
           .number()
           .int()
-          .min(1)
+          .min(MIN_SPILL_READ_BYTES)
           .max(MAX_SPILL_READ_BYTES)
           .default(MAX_SPILL_READ_BYTES)
           .meta({
@@ -407,10 +418,13 @@ interface AgentSessionLookupFacade {
   getSession(sessionId: string): Promise<AgentSessionRecord | null>
 }
 
+function isNonNullObject(candidate: unknown): candidate is object {
+  return typeof candidate === 'object' && candidate !== null
+}
+
 function createAgentSessionScopeResolver(agent: unknown): MemorySessionScopeResolver | undefined {
   if (
-    typeof agent !== 'object' ||
-    agent === null ||
+    !isNonNullObject(agent) ||
     typeof (agent as Partial<AgentSessionLookupFacade>).getSession !== 'function'
   ) {
     return undefined
@@ -430,54 +444,44 @@ function createAgentSessionScopeResolver(agent: unknown): MemorySessionScopeReso
   }
 }
 
-function readAgentMemoryFacade(agent: unknown): MemoryToolServiceFacade | null {
-  if (typeof agent !== 'object' || agent === null || !('memory' in agent)) {
-    return null
-  }
-  try {
-    const candidate = (agent as { readonly memory?: unknown }).memory
-    if (
-      typeof candidate === 'object' &&
-      candidate !== null &&
-      typeof (candidate as MemoryToolServiceFacade).recall === 'function' &&
-      typeof (candidate as MemoryToolServiceFacade).upsert === 'function'
-    ) {
-      return candidate as MemoryToolServiceFacade
-    }
-    return null
-  } catch {
-    return null
-  }
+function isMemoryToolServiceFacade(candidate: unknown): candidate is MemoryToolServiceFacade {
+  return (
+    isNonNullObject(candidate) &&
+    typeof (candidate as MemoryToolServiceFacade).recall === 'function' &&
+    typeof (candidate as MemoryToolServiceFacade).upsert === 'function'
+  )
 }
 
-function readAgentSpillFacade(agent: unknown): SpillReadStoreFacade | null {
-  if (typeof agent !== 'object' || agent === null || !('spills' in agent)) {
-    return null
-  }
-  try {
-    const candidate = (agent as { readonly spills?: unknown }).spills
-    if (
-      typeof candidate === 'object' &&
-      candidate !== null &&
-      typeof (candidate as SpillReadStoreFacade).readSlice === 'function'
-    ) {
-      return candidate as SpillReadStoreFacade
-    }
-    return null
-  } catch {
-    return null
-  }
+function isSpillReadStoreFacade(candidate: unknown): candidate is SpillReadStoreFacade {
+  return (
+    isNonNullObject(candidate) &&
+    typeof (candidate as SpillReadStoreFacade).readSlice === 'function'
+  )
 }
 
 function isPermissionsCapabilityRegistrar(
   candidate: unknown,
 ): candidate is PermissionsCapabilityRegistrar {
   return (
-    candidate !== null &&
-    typeof candidate === 'object' &&
-    typeof (candidate as { readonly registerCapability?: unknown }).registerCapability ===
-      'function'
+    isNonNullObject(candidate) &&
+    typeof (candidate as Partial<PermissionsCapabilityRegistrar>).registerCapability === 'function'
   )
+}
+
+function readAgentFacade<TFacade>(
+  agent: unknown,
+  propertyKey: string,
+  isFacade: (candidate: unknown) => candidate is TFacade,
+): TFacade | null {
+  if (!isNonNullObject(agent) || !(propertyKey in agent)) {
+    return null
+  }
+  try {
+    const candidate = (agent as Record<string, unknown>)[propertyKey]
+    return isFacade(candidate) ? candidate : null
+  } catch {
+    return null
+  }
 }
 
 function* registerToolCapabilitiesGenerator(
@@ -514,11 +518,6 @@ function createPermissionsCapabilitiesAddon(
   })
 }
 
-const MEMORY_TOOL_CAPABILITY_SPECS: readonly PermissionsCapabilitySpec[] = Object.freeze([
-  MEMORY_RECALL_CAPABILITY_SPEC,
-  MEMORY_SAVE_CAPABILITY_SPEC,
-])
-
 function registerMemoryToolsOnContext(
   ownerCtx: Context,
   memoryService: MemoryToolServiceFacade,
@@ -541,36 +540,62 @@ function registerMemoryToolsOnContext(
   }
 }
 
+function createMemoryAddonPlugin(
+  parentCtx: Context,
+  runtimeOptions?: ToolsCoreRuntimeOptions,
+): PluginDefinition {
+  return definePlugin({
+    name: TOOLS_CORE_MEMORY_ADDON_NAME,
+    inject: [AGENT_SERVICE_KEY, MEMORY_SERVICE_KEY] as const,
+    apply(subCtx: Context): void {
+      const attachedMemory = readAgentFacade(
+        subCtx.agent,
+        MEMORY_SERVICE_KEY,
+        isMemoryToolServiceFacade,
+      )
+      if (attachedMemory === null) return
+      // Register through parent `tools-core` context so ToolRegistry's reserved `core.*` check
+      // preserves Red Line 5, while binding disposal to `subCtx.effect` for plugin-memory unloads.
+      subCtx.effect(
+        () => registerMemoryToolsOnContext(parentCtx, attachedMemory, runtimeOptions),
+        TOOLS_CORE_MEMORY_TOOLS_EFFECT_LABEL,
+      )
+      subCtx.plugin(createPermissionsCapabilitiesAddon(MEMORY_TOOL_CAPABILITY_SPECS))
+    },
+  })
+}
+
+function resolveDirectMemoryFacade(
+  ctx: Context,
+  runtimeOptions?: ToolsCoreRuntimeOptions,
+): MemoryToolServiceFacade | null {
+  if (runtimeOptions?.memoryService !== undefined) {
+    return runtimeOptions.memoryService
+  }
+  // Only bypass the Cordis addon when no `memory` service is registered and a facade is
+  // embedded directly on `ctx.agent` (e.g. isolated mock agents in unit tests).
+  if (ctx.get(MEMORY_SERVICE_KEY, true) !== undefined) {
+    return null
+  }
+  return readAgentFacade(ctx.agent, MEMORY_SERVICE_KEY, isMemoryToolServiceFacade)
+}
+
 function registerOptionalMemoryTools(
   ctx: Context,
   config: ToolsCoreConfig,
   runtimeOptions?: ToolsCoreRuntimeOptions,
 ): readonly PermissionsCapabilitySpec[] {
   if (!config.memory.enabled) return []
-  const immediateMemory = runtimeOptions?.memoryService ?? readAgentMemoryFacade(ctx.agent)
-  if (immediateMemory !== null) {
-    registerMemoryToolsOnContext(ctx, immediateMemory, runtimeOptions)
+  const directMemory = resolveDirectMemoryFacade(ctx, runtimeOptions)
+  if (directMemory !== null) {
+    registerMemoryToolsOnContext(ctx, directMemory, runtimeOptions)
     return MEMORY_TOOL_CAPABILITY_SPECS
   }
 
-  // Defer memory tool registration until optional `@elysia-ai/plugin-memory` mounts `ctx.memory`.
-  ctx.plugin(
-    definePlugin({
-      name: 'tools-core:memory-addon',
-      inject: ['agent', 'memory'] as const,
-      apply(subCtx: Context): void {
-        const attached = readAgentMemoryFacade(subCtx.agent)
-        if (attached === null) return
-        // Register through parent `tools-core` context so ToolRegistry's reserved `core.*` check
-        // preserves Red Line 5, while binding disposal to `subCtx.effect` for plugin-memory unloads.
-        subCtx.effect(
-          () => registerMemoryToolsOnContext(ctx, attached, runtimeOptions),
-          'tools-core:memory-tools',
-        )
-        subCtx.plugin(createPermissionsCapabilitiesAddon(MEMORY_TOOL_CAPABILITY_SPECS))
-      },
-    }),
-  )
+  // Always bind Cordis-managed `memory` services via child addon so both mount orders
+  // (`memory -> tools-core` and `tools-core -> memory`) cleanly unregister on unmount
+  // and rebind to the fresh instance on remount.
+  ctx.plugin(createMemoryAddonPlugin(ctx, runtimeOptions))
   return []
 }
 
@@ -580,7 +605,9 @@ function registerOptionalSpillTool(
   runtimeOptions?: ToolsCoreRuntimeOptions,
 ): readonly PermissionsCapabilitySpec[] {
   if (!config.spillRead.enabled) return []
-  const spillStore = runtimeOptions?.spillStore ?? readAgentSpillFacade(ctx.agent)
+  const spillStore =
+    runtimeOptions?.spillStore ??
+    readAgentFacade(ctx.agent, SPILLS_PROPERTY_KEY, isSpillReadStoreFacade)
   if (spillStore === null) return []
 
   ctx.agent.registerTool(
@@ -664,7 +691,7 @@ export function createToolsCorePlugin(
 ): PluginDefinition<ToolsCoreConfig> {
   return definePlugin({
     name: TOOLS_CORE_PLUGIN_NAME,
-    inject: ['agent'] as const,
+    inject: [AGENT_SERVICE_KEY] as const,
     Config: ToolsCoreConfigSchema,
 
     apply(ctx: Context, config: ToolsCoreConfig): void {

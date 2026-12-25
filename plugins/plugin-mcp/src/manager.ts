@@ -13,6 +13,7 @@ import {
   McpServerState,
   type McpServerStatus,
   type McpStagedTool,
+  McpSwapIssueCode,
   type McpSwapResult,
   type McpToolAnnotations,
   type McpToolCallMeta,
@@ -46,6 +47,7 @@ const RECONNECT_BACKOFF_FACTOR = 2
 const RECONNECT_JITTER_MIN_RATIO = 0.8
 const RECONNECT_JITTER_SPAN = 0.4
 const MIN_RECONNECT_ATTEMPT = 1
+const INITIAL_GENERATION = 0
 const HTTP_STATUS_NOT_FOUND = 404
 const HTTP_STATUS_CONFLICT = 409
 const MCP_EFFECT_LABEL = 'agent:mcp-manager'
@@ -54,6 +56,14 @@ const SCHEMA_TYPE_ENUM = 'enum'
 const SCHEMA_TYPE_ARRAY = 'array'
 const SCHEMA_UNION_SEPARATOR = ' | '
 const ARRAY_TYPE_SUFFIX = '[]'
+const SERVER_LEVEL_SWAP_ISSUE_TOOL_NAME = ''
+const DEFAULT_UNEXPECTED_DISCONNECT_MESSAGE = 'MCP transport closed unexpectedly'
+
+const MONOTONIC_LIST_STATUS = Object.freeze({
+  APPLIED: 'applied',
+  STALE: 'stale',
+  INACTIVE: 'inactive',
+} as const)
 
 /**
  * Inspected JSON Schema parameter descriptor derived from an MCP tool's `inputSchema`.
@@ -208,7 +218,6 @@ export interface McpManagerOptions {
 
 interface SessionTransportEntry {
   readonly transport: McpTransport
-  lastUsedAt: number
   idleTimer: ReturnType<typeof setTimeout> | null
 }
 
@@ -223,9 +232,19 @@ interface ManagedServerRecord {
   pendingStaged: StagedMcpGeneration | null
   refreshPromise: Promise<void> | null
   hasQueuedRefresh: boolean
+  listRequestSeq: number
+  latestAppliedListSeq: number
   readonly sessionTransports: Map<string, SessionTransportEntry>
   readonly sessionConnecting: Map<string, Promise<McpTransport>>
 }
+
+type MonotonicListOutcome =
+  | {
+      readonly status: typeof MONOTONIC_LIST_STATUS.APPLIED
+      readonly descriptors: readonly McpToolDescriptor[]
+    }
+  | { readonly status: typeof MONOTONIC_LIST_STATUS.STALE }
+  | { readonly status: typeof MONOTONIC_LIST_STATUS.INACTIVE }
 
 /**
  * Compute exponential backoff delay with bounded ±20% jitter for MCP reconnect attempts.
@@ -279,16 +298,16 @@ function extractEnumValues(
 ): readonly (string | number | boolean | null)[] | undefined {
   if (!Array.isArray(rawEnum) || rawEnum.length === 0) return undefined
   const values: (string | number | boolean | null)[] = []
-  for (const item of rawEnum) {
-    if (!isJsonPrimitive(item)) return undefined
-    values.push(item)
+  for (const rawValue of rawEnum) {
+    if (!isJsonPrimitive(rawValue)) return undefined
+    values.push(rawValue)
   }
   return Object.freeze(values)
 }
 
 function formatTypeUnion(rawType: unknown): string | undefined {
   if (!Array.isArray(rawType)) return undefined
-  const unionParts = rawType.filter((entry): entry is string => typeof entry === 'string')
+  const unionParts = rawType.filter((typeName): typeName is string => typeof typeName === 'string')
   return unionParts.length > 0 ? unionParts.join(SCHEMA_UNION_SEPARATOR) : undefined
 }
 
@@ -335,23 +354,25 @@ function formatSchemaType(node: Readonly<Record<string, unknown>>): {
 function extractToolParameters(
   inputSchema: Readonly<Record<string, unknown>>,
 ): readonly McpInspectedToolParam[] {
-  const rawProps = isPlainRecord(inputSchema.properties) ? inputSchema.properties : {}
-  const requiredSet = new Set(
+  const rawProperties = isPlainRecord(inputSchema.properties) ? inputSchema.properties : {}
+  const requiredNames = new Set(
     Array.isArray(inputSchema.required)
-      ? inputSchema.required.filter((entry): entry is string => typeof entry === 'string')
+      ? inputSchema.required.filter(
+          (requiredName): requiredName is string => typeof requiredName === 'string',
+        )
       : [],
   )
   const parameters: McpInspectedToolParam[] = []
-  for (const [name, propSchema] of Object.entries(rawProps)) {
-    if (!isPlainRecord(propSchema)) continue
-    const formatted = formatSchemaType(propSchema)
+  for (const [propertyName, propertySchema] of Object.entries(rawProperties)) {
+    if (!isPlainRecord(propertySchema)) continue
+    const formatted = formatSchemaType(propertySchema)
     const description =
-      typeof propSchema.description === 'string' ? propSchema.description : undefined
+      typeof propertySchema.description === 'string' ? propertySchema.description : undefined
     parameters.push(
       Object.freeze({
-        name,
+        name: propertyName,
         type: formatted.type,
-        required: requiredSet.has(name),
+        required: requiredNames.has(propertyName),
         ...(description !== undefined ? { description } : {}),
         ...(formatted.enumValues !== undefined ? { enumValues: formatted.enumValues } : {}),
         ...(formatted.itemsSummary !== undefined ? { itemsSummary: formatted.itemsSummary } : {}),
@@ -507,7 +528,7 @@ export class McpManager implements McpManagerApi {
         Object.freeze({
           id: record.config.id,
           state: record.state,
-          generation: snapshot?.generation ?? 0,
+          generation: snapshot?.generation ?? INITIAL_GENERATION,
           toolCount: snapshot?.tools.length ?? 0,
           lastError: record.lastError,
         }),
@@ -581,10 +602,8 @@ export class McpManager implements McpManagerApi {
     return () => {
       if (isReleased) return
       isReleased = true
-      this.#activeTurnCount = Math.max(0, this.#activeTurnCount - 1)
-      if (!this.#isTurnActive()) {
-        this.#commitAllPendingSwapsSync()
-      }
+      this.#activeTurnCount -= 1
+      this.#commitAllPendingSwapsSync()
     }
   }
 
@@ -604,6 +623,7 @@ export class McpManager implements McpManagerApi {
     if (inflightRefreshes.length > 0) {
       await Promise.allSettled(inflightRefreshes)
     }
+    // `#commitAllPendingSwapsSync` re-checks active-turn and shutdown state after awaiting.
     return this.#commitAllPendingSwapsSync()
   }
 
@@ -636,16 +656,21 @@ export class McpManager implements McpManagerApi {
       ? record.transport
       : await this.#establishPrimaryTransport(record)
 
-    const descriptors = await transport.listTools()
-    if (!this.#isServerActive(record)) {
+    const listOutcome = await this.#listToolsMonotonic(record, transport)
+    if (listOutcome.status === MONOTONIC_LIST_STATUS.INACTIVE) {
       throw createMcpError(
         McpErrorCode.TRANSPORT_CLOSED,
         `MCP manager shut down or disabled server while reloading "${serverId}"`,
         { details: { serverId } },
       )
     }
+    if (listOutcome.status === MONOTONIC_LIST_STATUS.STALE) {
+      return this.#buildStaleReloadResult(serverId)
+    }
 
-    const stageOutcome = this.#swapper.stageGeneration(this.#buildStageInput(record, descriptors))
+    const stageOutcome = this.#swapper.stageGeneration(
+      this.#buildStageInput(record, listOutcome.descriptors),
+    )
     if (!stageOutcome.ok) {
       return stageOutcome.result
     }
@@ -698,7 +723,7 @@ export class McpManager implements McpManagerApi {
       hasDeferredTools: record.config.deferredTools,
       ...(record.config.timeoutMs !== undefined ? { timeoutMs: record.config.timeoutMs } : {}),
       state: record.state,
-      generation: snapshot?.generation ?? 0,
+      generation: snapshot?.generation ?? INITIAL_GENERATION,
       ...(snapshot !== undefined ? { committedAt: snapshot.committedAt } : {}),
       hasPendingSwap: record.pendingStaged !== null,
       reconnectAttempts: record.reconnectAttempts,
@@ -716,6 +741,9 @@ export class McpManager implements McpManagerApi {
     this.#clearReconnectTimer(record)
     record.pendingStaged = null
     record.hasQueuedRefresh = false
+    // Advance fence past any in-flight `tools/list` request started before stop/disable.
+    record.listRequestSeq += 1
+    record.latestAppliedListSeq = record.listRequestSeq
     record.reconnectAttempts = 0
     record.lastError = undefined
     record.state = McpServerState.STOPPED
@@ -731,7 +759,7 @@ export class McpManager implements McpManagerApi {
       closeTasks.push(transport.close({ graceMs }))
     }
     for (const entry of record.sessionTransports.values()) {
-      if (entry.idleTimer !== null) clearTimeout(entry.idleTimer)
+      this.#clearSessionIdleTimer(entry)
       closeTasks.push(entry.transport.close({ graceMs }))
     }
     record.sessionTransports.clear()
@@ -751,6 +779,8 @@ export class McpManager implements McpManagerApi {
       pendingStaged: null,
       refreshPromise: null,
       hasQueuedRefresh: false,
+      listRequestSeq: 0,
+      latestAppliedListSeq: 0,
       sessionTransports: new Map(),
       sessionConnecting: new Map(),
     }
@@ -779,13 +809,8 @@ export class McpManager implements McpManagerApi {
     try {
       const transport = await this.#establishPrimaryTransport(record)
       if (!this.#isServerActive(record)) return
-      const descriptors = await transport.listTools()
-      if (!this.#isServerActive(record)) return
-
-      const stageOutcome = this.#swapper.stageGeneration(this.#buildStageInput(record, descriptors))
-      if (stageOutcome.ok) {
-        this.#applyOrDeferStagedSwap(record, stageOutcome.staged)
-      }
+      const isApplied = await this.#syncToolsFromTransport(record, transport)
+      if (!isApplied) return
       record.reconnectAttempts = 0
       record.lastError = undefined
       record.state = McpServerState.READY
@@ -803,9 +828,9 @@ export class McpManager implements McpManagerApi {
   async #establishPrimaryTransport(record: ManagedServerRecord): Promise<McpTransport> {
     this.#detachPrimaryListeners(record)
     if (record.transport) {
-      const stale = record.transport
+      const previousTransport = record.transport
       record.transport = null
-      await stale.close({ graceMs: DEFAULT_MCP_SHUTDOWN_GRACE_MS }).catch(() => {})
+      await this.#closeTransportSafely(previousTransport)
     }
 
     const transport = this.#transportFactory(record.config, {})
@@ -813,7 +838,7 @@ export class McpManager implements McpManagerApi {
     await transport.connect()
     if (!this.#isServerActive(record)) {
       record.transport = null
-      await transport.close({ graceMs: DEFAULT_MCP_SHUTDOWN_GRACE_MS }).catch(() => {})
+      await this.#closeTransportSafely(transport)
       throw createMcpError(
         McpErrorCode.TRANSPORT_CLOSED,
         `MCP manager shut down or disabled server while connecting "${record.config.id}"`,
@@ -821,13 +846,13 @@ export class McpManager implements McpManagerApi {
       )
     }
 
-    const unsubNotification = transport.onNotification((notification) => {
+    const detachNotificationListener = transport.onNotification((notification) => {
       this.#handleNotification(record, notification)
     })
-    const unsubClose = transport.onClose((reason) => {
+    const detachCloseListener = transport.onClose((reason) => {
       this.#handleUnexpectedDisconnect(record, transport, reason)
     })
-    record.detachListeners = Object.freeze([unsubNotification, unsubClose])
+    record.detachListeners = Object.freeze([detachNotificationListener, detachCloseListener])
     return transport
   }
 
@@ -862,17 +887,30 @@ export class McpManager implements McpManagerApi {
     if (!transport?.isConnected || !this.#isServerActive(record)) return
 
     try {
-      const descriptors = await transport.listTools()
-      if (!this.#isServerActive(record)) return
-      const stageOutcome = this.#swapper.stageGeneration(this.#buildStageInput(record, descriptors))
-      if (!stageOutcome.ok) return
-      this.#applyOrDeferStagedSwap(record, stageOutcome.staged)
+      await this.#syncToolsFromTransport(record, transport)
     } catch (error: unknown) {
       this.#logger?.warn(
         { serverId: record.config.id, err: error },
         'failed to refresh MCP tools after tools/list_changed; keeping active generation',
       )
     }
+  }
+
+  async #syncToolsFromTransport(
+    record: ManagedServerRecord,
+    transport: McpTransport,
+  ): Promise<boolean> {
+    const listOutcome = await this.#listToolsMonotonic(record, transport)
+    if (listOutcome.status !== MONOTONIC_LIST_STATUS.APPLIED) {
+      return false
+    }
+    const stageOutcome = this.#swapper.stageGeneration(
+      this.#buildStageInput(record, listOutcome.descriptors),
+    )
+    if (stageOutcome.ok) {
+      this.#applyOrDeferStagedSwap(record, stageOutcome.staged)
+    }
+    return true
   }
 
   #commitOrDeferReload(record: ManagedServerRecord, staged: StagedMcpGeneration): McpSwapResult {
@@ -908,7 +946,45 @@ export class McpManager implements McpManagerApi {
     this.#swapper.commitStaged(staged)
   }
 
+  async #listToolsMonotonic(
+    record: ManagedServerRecord,
+    transport: McpTransport,
+  ): Promise<MonotonicListOutcome> {
+    // Allocate sequence before awaiting so slower older responses cannot overwrite newer ones.
+    const requestSeq = ++record.listRequestSeq
+    const descriptors = await transport.listTools()
+    if (!this.#isServerActive(record)) {
+      return { status: MONOTONIC_LIST_STATUS.INACTIVE }
+    }
+    if (requestSeq < record.latestAppliedListSeq) {
+      return { status: MONOTONIC_LIST_STATUS.STALE }
+    }
+    record.latestAppliedListSeq = requestSeq
+    return { status: MONOTONIC_LIST_STATUS.APPLIED, descriptors }
+  }
+
+  #buildStaleReloadResult(serverId: string): McpSwapResult {
+    const activeGeneration = this.#swapper.getActiveGeneration(serverId)
+    return Object.freeze({
+      ok: false,
+      serverId,
+      attemptedGeneration: activeGeneration,
+      activeGeneration,
+      rolledBack: true,
+      issues: Object.freeze([
+        {
+          toolName: SERVER_LEVEL_SWAP_ISSUE_TOOL_NAME,
+          code: McpSwapIssueCode.STALE_GENERATION,
+          reason: `Discarded stale tools/list response for MCP server "${serverId}"`,
+        },
+      ]),
+    })
+  }
+
   #commitAllPendingSwapsSync(): readonly McpSwapResult[] {
+    if (this.#isTurnActive() || this.#isShuttingDown) {
+      return Object.freeze([])
+    }
     const results: McpSwapResult[] = []
     for (const record of this.#servers.values()) {
       const staged = record.pendingStaged
@@ -929,7 +1005,7 @@ export class McpManager implements McpManagerApi {
     }
     this.#detachPrimaryListeners(record)
     record.transport = null
-    record.lastError = reason?.message ?? 'MCP transport closed unexpectedly'
+    record.lastError = reason?.message ?? DEFAULT_UNEXPECTED_DISCONNECT_MESSAGE
     this.#logger?.warn(
       { serverId: record.config.id, reason: record.lastError },
       'mcp transport disconnected unexpectedly; scheduling reconnect',
@@ -981,15 +1057,15 @@ export class McpManager implements McpManagerApi {
       return sessionTransport.callTool(toolName, args, meta)
     }
 
-    const primary = record.transport
-    if (!primary?.isConnected) {
+    const primaryTransport = record.transport
+    if (!primaryTransport?.isConnected) {
       throw createMcpError(
         McpErrorCode.TRANSPORT_CLOSED,
         `MCP server "${record.config.id}" is currently unavailable (${record.state})`,
         { retryable: true, details: { serverId: record.config.id, state: record.state } },
       )
     }
-    return primary.callTool(toolName, args, meta)
+    return primaryTransport.callTool(toolName, args, meta)
   }
 
   async #acquireSessionTransport(
@@ -1004,18 +1080,18 @@ export class McpManager implements McpManagerApi {
       )
     }
 
-    const existing = record.sessionTransports.get(sessionId)
-    if (existing?.transport.isConnected) {
-      this.#touchSessionTransport(record, sessionId, existing)
-      return existing.transport
+    const existingEntry = record.sessionTransports.get(sessionId)
+    if (existingEntry?.transport.isConnected) {
+      this.#touchSessionTransport(record, sessionId, existingEntry)
+      return existingEntry.transport
     }
-    if (existing) {
-      if (existing.idleTimer !== null) clearTimeout(existing.idleTimer)
+    if (existingEntry) {
+      this.#clearSessionIdleTimer(existingEntry)
       record.sessionTransports.delete(sessionId)
     }
 
-    const inflight = record.sessionConnecting.get(sessionId)
-    if (inflight) return inflight
+    const inflightConnection = record.sessionConnecting.get(sessionId)
+    if (inflightConnection) return inflightConnection
 
     const connectTask = this.#createAndConnectSessionTransport(record, sessionId)
     record.sessionConnecting.set(sessionId, connectTask)
@@ -1033,7 +1109,7 @@ export class McpManager implements McpManagerApi {
     const transport = this.#transportFactory(record.config, { sessionId })
     await transport.connect()
     if (this.#isShuttingDown) {
-      await transport.close({ graceMs: DEFAULT_MCP_SHUTDOWN_GRACE_MS }).catch(() => {})
+      await this.#closeTransportSafely(transport)
       throw createMcpError(
         McpErrorCode.TRANSPORT_CLOSED,
         `MCP manager shut down while creating session transport for "${record.config.id}"`,
@@ -1042,7 +1118,6 @@ export class McpManager implements McpManagerApi {
     }
     const entry: SessionTransportEntry = {
       transport,
-      lastUsedAt: Date.now(),
       idleTimer: null,
     }
     record.sessionTransports.set(sessionId, entry)
@@ -1055,14 +1130,24 @@ export class McpManager implements McpManagerApi {
     sessionId: string,
     entry: SessionTransportEntry,
   ): void {
-    entry.lastUsedAt = Date.now()
-    if (entry.idleTimer !== null) clearTimeout(entry.idleTimer)
+    this.#clearSessionIdleTimer(entry)
     entry.idleTimer = setTimeout(() => {
       if (record.sessionTransports.get(sessionId) !== entry) return
       record.sessionTransports.delete(sessionId)
-      void entry.transport.close({ graceMs: DEFAULT_MCP_SHUTDOWN_GRACE_MS }).catch(() => {})
+      void this.#closeTransportSafely(entry.transport)
     }, this.#perSessionIdleTtlMs)
     entry.idleTimer.unref?.()
+  }
+
+  #clearSessionIdleTimer(entry: SessionTransportEntry): void {
+    if (entry.idleTimer !== null) {
+      clearTimeout(entry.idleTimer)
+      entry.idleTimer = null
+    }
+  }
+
+  #closeTransportSafely(transport: McpTransport): Promise<void> {
+    return transport.close({ graceMs: DEFAULT_MCP_SHUTDOWN_GRACE_MS }).catch(() => {})
   }
 
   #detachPrimaryListeners(record: ManagedServerRecord): void {
