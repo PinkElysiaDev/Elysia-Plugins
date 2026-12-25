@@ -38,6 +38,16 @@ import {
 } from '@elysia-ai/agent'
 import { asMemoryDb } from './migrations.ts'
 
+const MEMORY_ENTRIES_TABLE = 'memory__entries'
+const MIN_RECALL_BUDGET = 1
+const MIN_LIST_LIMIT = 1
+const MIN_LIST_OFFSET = 0
+
+function normalizeOptionalNamespaceId(rawNamespaceId: string | undefined): string | undefined {
+  const trimmed = rawNamespaceId?.trim()
+  return trimmed !== undefined && trimmed.length > 0 ? trimmed : undefined
+}
+
 /** Construction options for {@link MemoryService}. */
 export interface MemoryServiceOptions {
   readonly db: SessionDbHandle
@@ -73,8 +83,8 @@ export class MemoryService implements MemoryServiceApi {
     if (query.namespaces.length === 0) return Object.freeze([])
 
     const nowMs = this.#now()
-    const maxItems = Math.max(1, query.maxItems ?? this.#config.recallMaxItems)
-    const maxTokens = Math.max(1, query.maxTokens ?? this.#config.recallTokenBudget)
+    const maxItems = Math.max(MIN_RECALL_BUDGET, query.maxItems ?? this.#config.recallMaxItems)
+    const maxTokens = Math.max(MIN_RECALL_BUDGET, query.maxTokens ?? this.#config.recallTokenBudget)
     const allowedCategories = query.categories ? new Set(query.categories) : null
 
     const candidates = await this.#fetchIsolatedCandidates(query, allowedCategories)
@@ -90,7 +100,7 @@ export class MemoryService implements MemoryServiceApi {
         }
         return left.entry.id.localeCompare(right.entry.id)
       })
-      .map((item) => item.entry)
+      .map((scoredEntry) => scoredEntry.entry)
 
     const selected = selectMemoriesWithinBudgets(scored, maxItems, maxTokens)
     if (selected.length === 0) return Object.freeze([])
@@ -129,6 +139,7 @@ export class MemoryService implements MemoryServiceApi {
 
       if (existing) {
         return this.#updateMemoryRow(trx, existing, {
+          category,
           title,
           content: cleanContent,
           visibility,
@@ -155,7 +166,7 @@ export class MemoryService implements MemoryServiceApi {
   /** Fetch a single persisted memory record by its UUIDv7 identifier. */
   async get(memoryId: string): Promise<AgentMemoryEntry | null> {
     const row = await asMemoryDb(this.#db.kysely)
-      .selectFrom('memory__entries')
+      .selectFrom(MEMORY_ENTRIES_TABLE)
       .selectAll()
       .where('id', '=', memoryId)
       .executeTakeFirst()
@@ -166,7 +177,7 @@ export class MemoryService implements MemoryServiceApi {
   async delete(memoryId: string): Promise<boolean> {
     return this.#db.transaction(async (trx) => {
       const result = await asMemoryDb(trx)
-        .deleteFrom('memory__entries')
+        .deleteFrom(MEMORY_ENTRIES_TABLE)
         .where('id', '=', memoryId)
         .executeTakeFirst()
       return result.numDeletedRows > 0n
@@ -182,27 +193,31 @@ export class MemoryService implements MemoryServiceApi {
   async list(query: ListMemoriesQuery = {}): Promise<readonly AgentMemoryEntry[]> {
     const limit = Math.min(
       MAX_LIST_MEMORIES_LIMIT,
-      Math.max(1, query.limit ?? DEFAULT_LIST_MEMORIES_LIMIT),
+      Math.max(MIN_LIST_LIMIT, query.limit ?? DEFAULT_LIST_MEMORIES_LIMIT),
     )
-    const offset = Math.max(0, query.offset ?? 0)
+    const offset = Math.max(MIN_LIST_OFFSET, query.offset ?? MIN_LIST_OFFSET)
     const rows = await this.#buildListQuery(query)
       .orderBy('updated_at', 'desc')
       .orderBy('id', 'asc')
       .limit(limit)
       .offset(offset)
       .execute()
-    return Object.freeze(rows.map((row) => mapMemoryRow(row)))
+    return Object.freeze(rows.map(mapMemoryRow))
   }
 
   #buildListQuery(query: ListMemoriesQuery) {
-    let builder = asMemoryDb(this.#db.kysely).selectFrom('memory__entries').selectAll()
-    if (query.namespaceType !== undefined && query.namespaceId !== undefined) {
-      const coord = validateNamespaceCoordinate(query.namespaceType, query.namespaceId)
-      builder = builder
-        .where('namespace_type', '=', coord.type)
-        .where('namespace_id', '=', coord.id)
-    } else if (query.namespaceType !== undefined) {
-      builder = builder.where('namespace_type', '=', query.namespaceType)
+    let builder = asMemoryDb(this.#db.kysely).selectFrom(MEMORY_ENTRIES_TABLE).selectAll()
+    const namespaceId = normalizeOptionalNamespaceId(query.namespaceId)
+
+    if (query.namespaceType !== undefined) {
+      const namespaceType =
+        namespaceId !== undefined
+          ? validateNamespaceCoordinate(query.namespaceType, namespaceId).type
+          : query.namespaceType
+      builder = builder.where('namespace_type', '=', namespaceType)
+    }
+    if (namespaceId !== undefined) {
+      builder = builder.where('namespace_id', '=', namespaceId)
     }
     if (query.category !== undefined) {
       builder = builder.where('category', '=', validateMemoryCategory(query.category))
@@ -240,7 +255,7 @@ export class MemoryService implements MemoryServiceApi {
     isPrivateAllowed: boolean,
   ): Promise<readonly AgentMemoryRow[]> {
     let builder = asMemoryDb(this.#db.kysely)
-      .selectFrom('memory__entries')
+      .selectFrom(MEMORY_ENTRIES_TABLE)
       .selectAll()
       .where('namespace_type', '=', coord.type)
       .where('namespace_id', '=', coord.id)
@@ -250,6 +265,27 @@ export class MemoryService implements MemoryServiceApi {
     }
 
     return builder.orderBy('updated_at', 'desc').execute()
+  }
+
+  async #findExistingById(
+    memoryTrx: ReturnType<typeof asMemoryDb>,
+    memoryId: string,
+    coord: MemoryNamespaceCoordinate,
+  ): Promise<AgentMemoryEntry | null> {
+    const byId = await memoryTrx
+      .selectFrom(MEMORY_ENTRIES_TABLE)
+      .selectAll()
+      .where('id', '=', memoryId)
+      .executeTakeFirst()
+    if (!byId) return null
+    if (byId.namespace_type !== coord.type || byId.namespace_id !== coord.id) {
+      throw createMemoryError(
+        MemoryErrorCode.INVALID_NAMESPACE,
+        `Memory "${memoryId}" belongs to namespace "${byId.namespace_type}:${byId.namespace_id}", cannot cross-write to "${coord.type}:${coord.id}"`,
+        { memoryId },
+      )
+    }
+    return mapMemoryRow(byId)
   }
 
   async #findUpsertTarget(
@@ -264,25 +300,12 @@ export class MemoryService implements MemoryServiceApi {
   ): Promise<AgentMemoryEntry | null> {
     const memoryTrx = asMemoryDb(trx)
     if (params.id !== undefined) {
-      const byId = await memoryTrx
-        .selectFrom('memory__entries')
-        .selectAll()
-        .where('id', '=', params.id)
-        .executeTakeFirst()
-      if (byId) {
-        if (byId.namespace_type !== params.coord.type || byId.namespace_id !== params.coord.id) {
-          throw createMemoryError(
-            MemoryErrorCode.INVALID_NAMESPACE,
-            `Memory "${params.id}" belongs to namespace "${byId.namespace_type}:${byId.namespace_id}", cannot cross-write to "${params.coord.type}:${params.coord.id}"`,
-            { memoryId: params.id },
-          )
-        }
-        return mapMemoryRow(byId)
-      }
+      const existingById = await this.#findExistingById(memoryTrx, params.id, params.coord)
+      if (existingById !== null) return existingById
     }
 
     const samePartitionRows = await memoryTrx
-      .selectFrom('memory__entries')
+      .selectFrom(MEMORY_ENTRIES_TABLE)
       .selectAll()
       .where('namespace_type', '=', params.coord.type)
       .where('namespace_id', '=', params.coord.id)
@@ -303,6 +326,7 @@ export class MemoryService implements MemoryServiceApi {
     trx: SessionDbHandle['kysely'],
     existing: AgentMemoryEntry,
     update: {
+      readonly category: MemoryCategory
       readonly title: string
       readonly content: string
       readonly visibility: MemoryVisibility
@@ -312,27 +336,31 @@ export class MemoryService implements MemoryServiceApi {
     },
   ): Promise<AgentMemoryEntry> {
     const resolvedSessionId = update.sourceSessionId ?? existing.sourceSessionId
+    // Guarantee strictly monotonic updated_at across sub-millisecond edits so Dream optimistic checks always observe mutations.
+    const effectiveUpdatedAt = Math.max(update.updatedAt, existing.updatedAt + 1)
     await asMemoryDb(trx)
-      .updateTable('memory__entries')
+      .updateTable(MEMORY_ENTRIES_TABLE)
       .set({
+        category: update.category,
         title: update.title,
         content: update.content,
         visibility: update.visibility,
         confidence: update.confidence,
         source_session_id: resolvedSessionId,
-        updated_at: update.updatedAt,
+        updated_at: effectiveUpdatedAt,
       })
       .where('id', '=', existing.id)
       .execute()
 
     return Object.freeze({
       ...existing,
+      category: update.category,
       title: update.title,
       content: update.content,
       visibility: update.visibility,
       confidence: update.confidence,
       sourceSessionId: resolvedSessionId,
-      updatedAt: update.updatedAt,
+      updatedAt: effectiveUpdatedAt,
     })
   }
 
@@ -351,7 +379,7 @@ export class MemoryService implements MemoryServiceApi {
     },
   ): Promise<AgentMemoryEntry> {
     await asMemoryDb(trx)
-      .insertInto('memory__entries')
+      .insertInto(MEMORY_ENTRIES_TABLE)
       .values({
         id: record.id,
         namespace_type: record.coord.type,
@@ -387,7 +415,7 @@ export class MemoryService implements MemoryServiceApi {
   async #refreshLastRecalledAt(ids: readonly string[], nowMs: number): Promise<void> {
     await this.#db.transaction(async (trx) => {
       await asMemoryDb(trx)
-        .updateTable('memory__entries')
+        .updateTable(MEMORY_ENTRIES_TABLE)
         .set({ last_recalled_at: nowMs })
         .where('id', 'in', [...ids])
         .execute()

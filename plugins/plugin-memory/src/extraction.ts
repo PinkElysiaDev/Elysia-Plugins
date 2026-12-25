@@ -15,6 +15,7 @@ import {
   type ExtractionSessionContext,
   formatScopedNamespaceId,
   GLOBAL_NAMESPACE_ID,
+  isGroupLikeMemoryScene,
   KeyedSerialLock,
   LlmMessageRole,
   type LlmServiceApi,
@@ -64,6 +65,17 @@ const MAX_CONFIDENCE_BOUND = 1
 const HTTP_STATUS_SERVICE_UNAVAILABLE = 503
 const EXTRACTION_CURSOR_TURN_ID = 'system:memory-extraction-cursor'
 const CURSOR_SCAN_PAGE_SIZE = 500
+const AGENT_EVENTS_TABLE = 'agent_events'
+const MEMORY_EXTRACTION_CURSORS_TABLE = 'memory__extraction_cursors'
+const USER_ROLE_LABEL = 'USER'
+const ASSISTANT_ROLE_LABEL = 'ASSISTANT'
+const JSON_CODE_FENCE = '```'
+const TRUNCATION_ELLIPSIS = '...'
+const UNKNOWN_TURN_ID = '__unknown_turn__'
+const SPEAKER_SEGMENT_KEY_PREFIX = 'speaker:'
+const AMBIGUOUS_SEGMENT_KEY_PREFIX = 'ambiguous:'
+const AMBIGUOUS_BATCH_SCOPE = 'batch'
+const EMPTY_TURN_CONTEXTS: ReadonlyMap<string, ExtractionSessionContext> = new Map()
 
 /** Error code thrown when extraction is invoked or dequeued after {@link MemoryExtractor.abortAndDrain}. */
 export const EXTRACTOR_CLOSED_ERROR_CODE = 'AGENT_MEMORY_EXTRACTOR_CLOSED' as const
@@ -175,9 +187,26 @@ export interface MemoryExtractorOptions {
 }
 
 interface PendingDebounceEntry {
-  context: ExtractionSessionContext
+  latestContext: ExtractionSessionContext
   timer: ReturnType<typeof setTimeout>
-  coalescedCount: number
+}
+
+interface TurnEventGroup {
+  readonly turnId: string
+  readonly events: AgentEventRecord[]
+  readonly turnContext: ExtractionSessionContext | undefined
+  readonly principalIds: Set<string>
+  readonly speakerId: string | null
+  readonly hasAmbiguousSpeaker: boolean
+  readonly isBoundFromUnkeyedQueue: boolean
+}
+
+interface ExtractionSpeakerSegment {
+  readonly turnIds: string[]
+  readonly events: AgentEventRecord[]
+  readonly context: ExtractionSessionContext
+  readonly speakerKey: string
+  consumedUnkeyedCount: number
 }
 
 /**
@@ -188,6 +217,41 @@ export interface EventBackedCursorStoreOptions {
   readonly db?: SessionDbHandle
   /** Maximum number of session cursors cached in memory in LRU order (defaults to `2_048`). */
   readonly maxCachedSessions?: number
+}
+
+interface LruCursorCache {
+  get(sessionId: string): number | undefined
+  set(sessionId: string, seq: number): void
+  clear(): void
+}
+
+function readNonEmptyString(value: unknown): string | null {
+  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null
+}
+
+function createLruCursorCache(maxCachedSessions: number): LruCursorCache {
+  const entries = new Map<string, number>()
+  return {
+    get(sessionId: string): number | undefined {
+      const existing = entries.get(sessionId)
+      if (existing === undefined) return undefined
+      entries.delete(sessionId)
+      entries.set(sessionId, existing)
+      return existing
+    },
+    set(sessionId: string, seq: number): void {
+      entries.delete(sessionId)
+      entries.set(sessionId, seq)
+      while (entries.size > maxCachedSessions) {
+        const oldestSessionId = entries.keys().next().value
+        if (oldestSessionId === undefined) break
+        entries.delete(oldestSessionId)
+      }
+    },
+    clear(): void {
+      entries.clear()
+    },
+  }
 }
 
 function createInMemoryCursorStore(): ExtractionCursorStore {
@@ -246,7 +310,7 @@ function parseCursorPayloadJson(rawJson: string): number {
 
 async function queryLatestCursorFromDb(db: SessionDbHandle, sessionId: string): Promise<number> {
   const row = await db.kysely
-    .selectFrom('agent_events')
+    .selectFrom(AGENT_EVENTS_TABLE)
     .select(['payload_json'])
     .where('session_id', '=', sessionId)
     .where('type', '=', MEMORY_EXTRACTION_CURSOR_EVENT_TYPE)
@@ -284,29 +348,30 @@ async function scanLatestCursorFromAppender(
 class EventBackedCursorStore implements ExtractionCursorStore {
   readonly #appender: EventAppender
   readonly #db: SessionDbHandle | undefined
-  readonly #maxCachedSessions: number
-  readonly #cachedCursors = new Map<string, number>()
+  readonly #cursorCache: LruCursorCache
 
   constructor(appender: EventAppender, options?: EventBackedCursorStoreOptions) {
     this.#appender = appender
     this.#db = options?.db
-    this.#maxCachedSessions = normalizeMaxCachedCursorSessions(options?.maxCachedSessions)
+    this.#cursorCache = createLruCursorCache(
+      normalizeMaxCachedCursorSessions(options?.maxCachedSessions),
+    )
   }
 
   async get(sessionId: string): Promise<number> {
-    const cached = this.#touchCachedCursor(sessionId)
+    const cached = this.#cursorCache.get(sessionId)
     if (cached !== undefined) return cached
     const persisted = await this.#loadPersistedCursor(sessionId)
-    this.#setCachedCursor(sessionId, persisted)
+    this.#cursorCache.set(sessionId, persisted)
     return persisted
   }
 
   async set(sessionId: string, seq: number): Promise<void> {
     const targetSeq = normalizeCursorSeq(seq)
     const currentSeq =
-      this.#touchCachedCursor(sessionId) ?? (await this.#loadPersistedCursor(sessionId))
+      this.#cursorCache.get(sessionId) ?? (await this.#loadPersistedCursor(sessionId))
     if (targetSeq <= currentSeq) {
-      this.#setCachedCursor(sessionId, currentSeq)
+      this.#cursorCache.set(sessionId, currentSeq)
       return
     }
     await this.#appender.append({
@@ -317,35 +382,17 @@ class EventBackedCursorStore implements ExtractionCursorStore {
       surface: EventSurface.EPHEMERAL,
       payload: { lastExtractedSeq: targetSeq },
     })
-    this.#setCachedCursor(sessionId, targetSeq)
+    this.#cursorCache.set(sessionId, targetSeq)
   }
 
   clear(): void {
-    this.#cachedCursors.clear()
+    this.#cursorCache.clear()
   }
 
   #loadPersistedCursor(sessionId: string): Promise<number> {
     return this.#db
       ? queryLatestCursorFromDb(this.#db, sessionId)
       : scanLatestCursorFromAppender(this.#appender, sessionId)
-  }
-
-  #touchCachedCursor(sessionId: string): number | undefined {
-    const existing = this.#cachedCursors.get(sessionId)
-    if (existing === undefined) return undefined
-    this.#cachedCursors.delete(sessionId)
-    this.#cachedCursors.set(sessionId, existing)
-    return existing
-  }
-
-  #setCachedCursor(sessionId: string, seq: number): void {
-    this.#cachedCursors.delete(sessionId)
-    this.#cachedCursors.set(sessionId, seq)
-    while (this.#cachedCursors.size > this.#maxCachedSessions) {
-      const oldestSessionId = this.#cachedCursors.keys().next().value
-      if (oldestSessionId === undefined) break
-      this.#cachedCursors.delete(oldestSessionId)
-    }
   }
 }
 
@@ -385,31 +432,14 @@ export function createDbBackedCursorStore(
   db: SessionDbHandle,
   options?: DbBackedCursorStoreOptions,
 ): ExtractionCursorStore {
-  const maxCachedSessions = normalizeMaxCachedCursorSessions(options?.maxCachedSessions)
+  const cursorCache = createLruCursorCache(
+    normalizeMaxCachedCursorSessions(options?.maxCachedSessions),
+  )
   const now = options?.now ?? Date.now
-  const cachedCursors = new Map<string, number>()
-
-  function touchCache(sessionId: string): number | undefined {
-    const existing = cachedCursors.get(sessionId)
-    if (existing === undefined) return undefined
-    cachedCursors.delete(sessionId)
-    cachedCursors.set(sessionId, existing)
-    return existing
-  }
-
-  function setCache(sessionId: string, seq: number): void {
-    cachedCursors.delete(sessionId)
-    cachedCursors.set(sessionId, seq)
-    while (cachedCursors.size > maxCachedSessions) {
-      const oldest = cachedCursors.keys().next().value
-      if (oldest === undefined) break
-      cachedCursors.delete(oldest)
-    }
-  }
 
   async function loadFromDb(sessionId: string): Promise<number> {
     const row = await asMemoryDb(db.kysely)
-      .selectFrom('memory__extraction_cursors')
+      .selectFrom(MEMORY_EXTRACTION_CURSORS_TABLE)
       .select(['last_extracted_seq'])
       .where('session_id', '=', sessionId)
       .executeTakeFirst()
@@ -418,22 +448,22 @@ export function createDbBackedCursorStore(
 
   return {
     async get(sessionId: string): Promise<number> {
-      const cached = touchCache(sessionId)
+      const cached = cursorCache.get(sessionId)
       if (cached !== undefined) return cached
       const persisted = await loadFromDb(sessionId)
-      setCache(sessionId, persisted)
+      cursorCache.set(sessionId, persisted)
       return persisted
     },
     async set(sessionId: string, seq: number): Promise<void> {
       const targetSeq = normalizeCursorSeq(seq)
-      const currentSeq = touchCache(sessionId) ?? (await loadFromDb(sessionId))
+      const currentSeq = cursorCache.get(sessionId) ?? (await loadFromDb(sessionId))
       if (targetSeq <= currentSeq) {
-        setCache(sessionId, currentSeq)
+        cursorCache.set(sessionId, currentSeq)
         return
       }
       const updatedAt = now()
       await asMemoryDb(db.kysely)
-        .insertInto('memory__extraction_cursors')
+        .insertInto(MEMORY_EXTRACTION_CURSORS_TABLE)
         .values({
           session_id: sessionId,
           last_extracted_seq: targetSeq,
@@ -449,10 +479,10 @@ export function createDbBackedCursorStore(
             .where('memory__extraction_cursors.last_extracted_seq', '<', targetSeq),
         )
         .execute()
-      setCache(sessionId, Math.max(touchCache(sessionId) ?? 0, targetSeq))
+      cursorCache.set(sessionId, Math.max(cursorCache.get(sessionId) ?? 0, targetSeq))
     },
     clear(): void {
-      cachedCursors.clear()
+      cursorCache.clear()
     },
   }
 }
@@ -475,8 +505,8 @@ async function loadSessionEventsAfterSeq(
       afterSeq: cursor,
       limit: CURSOR_SCAN_PAGE_SIZE,
     })
-    for (const item of page.items) {
-      collected.push(item)
+    for (const event of page.items) {
+      collected.push(event)
     }
     if (page.nextCursor === null || page.items.length === 0) break
     cursor = Number(page.nextCursor)
@@ -514,11 +544,14 @@ function extractDialogueTextFromEvent(event: AgentEventRecord): string {
 function formatDialogueTranscript(events: readonly AgentEventRecord[]): string {
   const lines: string[] = []
   for (const event of events) {
-    const roleLabel = event.type === AgentEventType.USER_MESSAGE ? 'USER' : 'ASSISTANT'
+    const roleLabel =
+      event.type === AgentEventType.USER_MESSAGE ? USER_ROLE_LABEL : ASSISTANT_ROLE_LABEL
     const text = extractDialogueTextFromEvent(event).trim()
     if (text.length === 0) continue
     const clamped =
-      text.length > MAX_DIALOGUE_LINE_CHARS ? `${text.slice(0, MAX_DIALOGUE_LINE_CHARS)}...` : text
+      text.length > MAX_DIALOGUE_LINE_CHARS
+        ? `${text.slice(0, MAX_DIALOGUE_LINE_CHARS)}${TRUNCATION_ELLIPSIS}`
+        : text
     lines.push(`[seq=${String(event.seq)}] ${roleLabel}: ${clamped}`)
   }
   return lines.join('\n')
@@ -526,9 +559,9 @@ function formatDialogueTranscript(events: readonly AgentEventRecord[]): string {
 
 function stripJsonCodeFence(rawText: string): string {
   const trimmed = rawText.trim()
-  if (!trimmed.startsWith('```')) return trimmed
+  if (!trimmed.startsWith(JSON_CODE_FENCE)) return trimmed
   const firstNewline = trimmed.indexOf('\n')
-  const lastFence = trimmed.lastIndexOf('```')
+  const lastFence = trimmed.lastIndexOf(JSON_CODE_FENCE)
   if (firstNewline === -1 || lastFence <= firstNewline) return trimmed
   return trimmed.slice(firstNewline + 1, lastFence).trim()
 }
@@ -570,11 +603,14 @@ export function createLlmMemoryExtractor(
     })
 
     const rawText = response.content
-      .filter((block): block is Extract<ContentBlock, { type: 'text' }> => block.type === 'text')
+      .filter(
+        (block): block is Extract<ContentBlock, { type: typeof ContentBlockType.TEXT }> =>
+          block.type === ContentBlockType.TEXT,
+      )
       .map((block) => block.text)
       .join('\n')
-    const cleaned = stripJsonCodeFence(rawText)
-    const parsedJson: unknown = JSON.parse(cleaned)
+    const jsonText = stripJsonCodeFence(rawText)
+    const parsedJson: unknown = JSON.parse(jsonText)
     return Object.freeze(ExtractedCandidateListSchema.parse(parsedJson))
   }
 }
@@ -593,37 +629,32 @@ function resolveCandidateNamespaceId(
   }
 
   if (namespaceType === MemoryNamespaceType.GUILD) {
-    if (
-      context.scene === MemoryScene.DIRECT ||
-      !context.guildId ||
-      context.guildId.trim().length === 0
-    ) {
+    const guildId = readNonEmptyString(context.guildId)
+    if (context.scene === MemoryScene.DIRECT || guildId === null) {
       return { isAllowed: false, reason: ExtractionRejectionReason.NAMESPACE_NOT_AVAILABLE }
     }
     return {
       isAllowed: true,
-      namespaceId: formatScopedNamespaceId(context.platform, context.guildId),
+      namespaceId: formatScopedNamespaceId(context.platform, guildId),
     }
   }
 
   if (namespaceType === MemoryNamespaceType.CHANNEL) {
-    if (
-      context.scene === MemoryScene.DIRECT ||
-      !context.channelId ||
-      context.channelId.trim().length === 0
-    ) {
+    const channelId = readNonEmptyString(context.channelId)
+    if (context.scene === MemoryScene.DIRECT || channelId === null) {
       return { isAllowed: false, reason: ExtractionRejectionReason.NAMESPACE_NOT_AVAILABLE }
     }
     return {
       isAllowed: true,
-      namespaceId: formatScopedNamespaceId(context.platform, context.channelId),
+      namespaceId: formatScopedNamespaceId(context.platform, channelId),
     }
   }
 
-  if (!context.userId || context.userId.trim().length === 0) {
+  const userId = readNonEmptyString(context.userId)
+  if (userId === null) {
     return { isAllowed: false, reason: ExtractionRejectionReason.NAMESPACE_NOT_AVAILABLE }
   }
-  return { isAllowed: true, namespaceId: context.userId.trim() }
+  return { isAllowed: true, namespaceId: userId }
 }
 
 function resolveCandidateVisibility(
@@ -757,6 +788,8 @@ export class MemoryExtractor implements MemoryExtractorApi {
   readonly #logger: ExtractionLogger | undefined
   readonly #sessionLocks = new KeyedSerialLock()
   readonly #pendingDebounces = new Map<string, PendingDebounceEntry>()
+  readonly #turnContextsBySession = new Map<string, Map<string, ExtractionSessionContext>>()
+  readonly #unkeyedScheduledContextsBySession = new Map<string, ExtractionSessionContext[]>()
   readonly #inFlightControllers = new Set<AbortController>()
   readonly #inFlightTasks = new Set<Promise<unknown>>()
   #isClosed = false
@@ -801,25 +834,24 @@ export class MemoryExtractor implements MemoryExtractorApi {
    */
   schedule(context: ExtractionSessionContext): void {
     if (this.#isClosed) return
+    this.#recordScheduledTurnContext(context)
     const existing = this.#pendingDebounces.get(context.sessionId)
     if (existing) {
       clearTimeout(existing.timer)
-      existing.context = context
-      existing.coalescedCount += 1
+      existing.latestContext = context
       existing.timer = this.#createDebounceTimer(context.sessionId)
       return
     }
 
     this.#pendingDebounces.set(context.sessionId, {
-      context,
+      latestContext: context,
       timer: this.#createDebounceTimer(context.sessionId),
-      coalescedCount: 1,
     })
   }
 
   /**
    * Immediately execute extraction for all unextracted events (`seq > lastExtractedSeq`)
-   * in `context.sessionId`, advancing the cursor strictly after all upserts commit.
+   * in `context.sessionId`, advancing the cursor strictly after each completed speaker segment.
    *
    * @param context - Explicit provenance context identifying scene and namespace coordinates.
    * @param externalSignal - Optional external cancellation signal.
@@ -830,6 +862,7 @@ export class MemoryExtractor implements MemoryExtractorApi {
     externalSignal?: AbortSignal,
   ): Promise<ExtractionRunResult> {
     this.#assertOpen(context.sessionId)
+    this.#recordSessionTurnContext(context)
     this.#clearPendingDebounce(context.sessionId)
     const runPromise = this.#sessionLocks.runExclusive(context.sessionId, () =>
       this.#runLockedExtraction(context, externalSignal),
@@ -844,21 +877,18 @@ export class MemoryExtractor implements MemoryExtractorApi {
    * @returns Settled extraction results for flushed sessions.
    */
   async flush(sessionId?: string): Promise<readonly ExtractionRunResult[]> {
-    const entries: ExtractionSessionContext[] = []
-    if (sessionId !== undefined) {
-      const pending = this.#pendingDebounces.get(sessionId)
-      if (pending) {
-        this.#clearPendingDebounce(sessionId)
-        entries.push(pending.context)
-      }
-    } else {
-      for (const [pendingSessionId, pending] of [...this.#pendingDebounces.entries()]) {
-        this.#clearPendingDebounce(pendingSessionId)
-        entries.push(pending.context)
-      }
+    const targetSessionIds =
+      sessionId !== undefined ? [sessionId] : [...this.#pendingDebounces.keys()]
+    const pendingContexts: ExtractionSessionContext[] = []
+
+    for (const targetSessionId of targetSessionIds) {
+      const pending = this.#pendingDebounces.get(targetSessionId)
+      if (!pending) continue
+      this.#clearPendingDebounce(targetSessionId)
+      pendingContexts.push(pending.latestContext)
     }
 
-    const results = await Promise.all(entries.map((context) => this.extractNow(context)))
+    const results = await Promise.all(pendingContexts.map((context) => this.extractNow(context)))
     return Object.freeze(results)
   }
 
@@ -874,6 +904,8 @@ export class MemoryExtractor implements MemoryExtractorApi {
       clearTimeout(pending.timer)
     }
     this.#pendingDebounces.clear()
+    this.#turnContextsBySession.clear()
+    this.#unkeyedScheduledContextsBySession.clear()
 
     for (const controller of this.#inFlightControllers) {
       controller.abort()
@@ -916,7 +948,7 @@ export class MemoryExtractor implements MemoryExtractorApi {
       const pending = this.#pendingDebounces.get(sessionId)
       if (!pending || this.#isClosed) return
       this.#pendingDebounces.delete(sessionId)
-      void this.extractNow(pending.context).catch((error: unknown) => {
+      void this.extractNow(pending.latestContext).catch((error: unknown) => {
         this.#logger?.warn(
           { err: error, sessionId },
           'background memory extraction failed; cursor preserved for next retry',
@@ -925,6 +957,57 @@ export class MemoryExtractor implements MemoryExtractorApi {
     }, this.#config.coalesceMs)
     timer.unref?.()
     return timer
+  }
+
+  #recordScheduledTurnContext(context: ExtractionSessionContext): void {
+    if (readNonEmptyString(context.turnId) !== null) {
+      this.#recordSessionTurnContext(context)
+      return
+    }
+    let queued = this.#unkeyedScheduledContextsBySession.get(context.sessionId)
+    if (!queued) {
+      queued = []
+      this.#unkeyedScheduledContextsBySession.set(context.sessionId, queued)
+    }
+    queued.push(context)
+  }
+
+  #recordSessionTurnContext(context: ExtractionSessionContext): void {
+    const turnId = readNonEmptyString(context.turnId)
+    if (turnId === null) return
+    let sessionTurns = this.#turnContextsBySession.get(context.sessionId)
+    if (!sessionTurns) {
+      sessionTurns = new Map<string, ExtractionSessionContext>()
+      this.#turnContextsBySession.set(context.sessionId, sessionTurns)
+    }
+    sessionTurns.set(turnId, context)
+  }
+
+  #deleteConsumedTurnContexts(
+    sessionId: string,
+    turnIds: readonly string[],
+    consumedUnkeyedCount: number,
+  ): void {
+    const sessionTurns = this.#turnContextsBySession.get(sessionId)
+    if (sessionTurns) {
+      for (const turnId of turnIds) {
+        if (turnId !== UNKNOWN_TURN_ID) {
+          sessionTurns.delete(turnId)
+        }
+      }
+      if (sessionTurns.size === 0) {
+        this.#turnContextsBySession.delete(sessionId)
+      }
+    }
+    if (consumedUnkeyedCount > 0) {
+      const queued = this.#unkeyedScheduledContextsBySession.get(sessionId)
+      if (queued) {
+        queued.splice(0, consumedUnkeyedCount)
+        if (queued.length === 0) {
+          this.#unkeyedScheduledContextsBySession.delete(sessionId)
+        }
+      }
+    }
   }
 
   #clearPendingDebounce(sessionId: string): void {
@@ -948,12 +1031,25 @@ export class MemoryExtractor implements MemoryExtractorApi {
     externalSignal?: AbortSignal,
   ): Promise<ExtractionRunResult> {
     this.#assertOpen(context.sessionId)
-    const cursorSeq = await this.#cursorStore.get(context.sessionId)
-    const rawEvents = await loadSessionEventsAfterSeq(this.#appender, context.sessionId, cursorSeq)
+    const initialCursorSeq = await this.#cursorStore.get(context.sessionId)
+    const rawEvents = await loadSessionEventsAfterSeq(
+      this.#appender,
+      context.sessionId,
+      initialCursorSeq,
+    )
     const dialogueEvents = rawEvents.filter(isExtractableDialogueEvent)
     if (dialogueEvents.length === 0) {
-      return buildSkippedExtractionResult(context.sessionId, cursorSeq)
+      return buildSkippedExtractionResult(context.sessionId, initialCursorSeq)
     }
+
+    const turnContexts = this.#turnContextsBySession.get(context.sessionId) ?? EMPTY_TURN_CONTEXTS
+    const unkeyedContexts = this.#unkeyedScheduledContextsBySession.get(context.sessionId) ?? []
+    const segments = partitionDialogueEventsIntoSegments(
+      dialogueEvents,
+      turnContexts,
+      unkeyedContexts,
+      context,
+    )
 
     const controller = new AbortController()
     const signal = externalSignal
@@ -962,28 +1058,31 @@ export class MemoryExtractor implements MemoryExtractorApi {
     this.#inFlightControllers.add(controller)
 
     try {
-      this.#assertOpen(context.sessionId)
-      signal.throwIfAborted()
-      const candidates = await this.#extractCandidates({
-        context,
-        events: Object.freeze(dialogueEvents),
-        signal,
-      })
-      this.#assertOpen(context.sessionId)
-      signal.throwIfAborted()
+      let currentCursorSeq = initialCursorSeq
+      let processedEventCount = 0
+      const allSavedMemories: AgentMemoryEntry[] = []
+      const allRejectedCandidates: RejectedMemoryCandidate[] = []
 
-      const { accepted, rejected } = routeExtractedCandidates(candidates, context, this.#config)
-      const savedMemories = await this.#persistAcceptedCandidates(accepted, signal)
-      const maxProcessedSeq = dialogueEvents[dialogueEvents.length - 1]?.seq ?? cursorSeq
-      await this.#cursorStore.set(context.sessionId, maxProcessedSeq)
+      for (const segment of segments) {
+        const segmentOutcome = await this.#extractAndPersistSegment(
+          context.sessionId,
+          segment,
+          signal,
+          currentCursorSeq,
+        )
+        currentCursorSeq = segmentOutcome.nextCursorSeq
+        processedEventCount += segment.events.length
+        allSavedMemories.push(...segmentOutcome.savedMemories)
+        allRejectedCandidates.push(...segmentOutcome.rejectedCandidates)
+      }
 
       return Object.freeze({
         sessionId: context.sessionId,
-        fromSeq: cursorSeq,
-        toSeq: maxProcessedSeq,
-        processedEventCount: dialogueEvents.length,
-        savedMemories: Object.freeze(savedMemories),
-        rejectedCandidates: rejected,
+        fromSeq: initialCursorSeq,
+        toSeq: currentCursorSeq,
+        processedEventCount,
+        savedMemories: Object.freeze(allSavedMemories),
+        rejectedCandidates: Object.freeze(allRejectedCandidates),
         isSkippedNoNewEvents: false,
       })
     } finally {
@@ -991,18 +1090,235 @@ export class MemoryExtractor implements MemoryExtractorApi {
     }
   }
 
+  async #extractAndPersistSegment(
+    sessionId: string,
+    segment: ExtractionSpeakerSegment,
+    signal: AbortSignal,
+    currentCursorSeq: number,
+  ): Promise<{
+    readonly nextCursorSeq: number
+    readonly savedMemories: readonly AgentMemoryEntry[]
+    readonly rejectedCandidates: readonly RejectedMemoryCandidate[]
+  }> {
+    this.#assertOpen(sessionId)
+    signal.throwIfAborted()
+    const candidates = await this.#extractCandidates({
+      context: segment.context,
+      events: Object.freeze(segment.events),
+      signal,
+    })
+    this.#assertOpen(sessionId)
+    signal.throwIfAborted()
+
+    const { accepted, rejected } = routeExtractedCandidates(
+      candidates,
+      segment.context,
+      this.#config,
+    )
+    const savedMemories = await this.#persistAcceptedCandidates(sessionId, accepted, signal)
+    const segmentMaxSeq = segment.events[segment.events.length - 1]?.seq ?? currentCursorSeq
+    await this.#cursorStore.set(sessionId, segmentMaxSeq)
+    this.#deleteConsumedTurnContexts(sessionId, segment.turnIds, segment.consumedUnkeyedCount)
+
+    return {
+      nextCursorSeq: Math.max(currentCursorSeq, segmentMaxSeq),
+      savedMemories,
+      rejectedCandidates: rejected,
+    }
+  }
+
   async #persistAcceptedCandidates(
+    sessionId: string,
     accepted: readonly UpsertMemoryInput[],
     signal: AbortSignal,
   ): Promise<AgentMemoryEntry[]> {
     const saved: AgentMemoryEntry[] = []
     for (const upsertInput of accepted) {
-      this.#assertOpen(upsertInput.sourceSessionId ?? '')
+      this.#assertOpen(sessionId)
       signal.throwIfAborted()
       saved.push(await this.#memoryService.upsert(upsertInput))
     }
     return saved
   }
+}
+
+function readPrincipalUserId(event: AgentEventRecord): string | null {
+  const principal = event.payload.principal
+  if (!isPlainRecord(principal)) return null
+  return (
+    readNonEmptyString(principal.userId) ??
+    readNonEmptyString(principal.id) ??
+    readNonEmptyString(principal.subject)
+  )
+}
+
+function buildSegmentContext(
+  fallbackContext: ExtractionSessionContext,
+  turnContext: ExtractionSessionContext | undefined,
+  segmentUserId: string | null,
+  segmentTurnIds: readonly string[],
+): ExtractionSessionContext {
+  const { turnId: _ignoredTurnId, ...baseWithoutTurnId } = turnContext ?? fallbackContext
+  const singleTurnId = segmentTurnIds.length === 1 ? segmentTurnIds[0] : undefined
+  return Object.freeze({
+    ...baseWithoutTurnId,
+    sessionId: fallbackContext.sessionId,
+    userId: segmentUserId,
+    ...(singleTurnId !== undefined && singleTurnId !== UNKNOWN_TURN_ID
+      ? { turnId: singleTurnId }
+      : {}),
+  })
+}
+
+function buildTurnEventGroups(
+  dialogueEvents: readonly AgentEventRecord[],
+  turnContexts: ReadonlyMap<string, ExtractionSessionContext>,
+  unkeyedContexts: readonly ExtractionSessionContext[],
+): readonly TurnEventGroup[] {
+  const rawGroups: Array<{ readonly turnId: string; readonly events: AgentEventRecord[] }> = []
+  for (const event of dialogueEvents) {
+    const turnId = readNonEmptyString(event.turnId) ?? UNKNOWN_TURN_ID
+    const previous = rawGroups[rawGroups.length - 1]
+    if (previous !== undefined && previous.turnId === turnId) {
+      previous.events.push(event)
+      continue
+    }
+    rawGroups.push({ turnId, events: [event] })
+  }
+
+  const baseGroups = rawGroups.map((group) => {
+    const principalIds = new Set<string>()
+    for (const event of group.events) {
+      if (event.type !== AgentEventType.USER_MESSAGE) continue
+      const principalUserId = readPrincipalUserId(event)
+      if (principalUserId !== null) {
+        principalIds.add(principalUserId)
+      }
+    }
+    const turnContext =
+      group.turnId === UNKNOWN_TURN_ID ? undefined : turnContexts.get(group.turnId)
+    return {
+      turnId: group.turnId,
+      events: group.events,
+      turnContext,
+      principalIds,
+    }
+  })
+
+  const unattributedGroupIndices: number[] = []
+  for (let index = 0; index < baseGroups.length; index += 1) {
+    const candidateGroup = baseGroups[index]
+    if (
+      candidateGroup !== undefined &&
+      candidateGroup.turnId !== UNKNOWN_TURN_ID &&
+      candidateGroup.turnContext === undefined &&
+      candidateGroup.principalIds.size === 0
+    ) {
+      unattributedGroupIndices.push(index)
+    }
+  }
+
+  const canBindUnkeyedOneToOne =
+    unkeyedContexts.length > 0 && unkeyedContexts.length === unattributedGroupIndices.length
+  const unkeyedByGroupIndex = new Map<number, ExtractionSessionContext>()
+  if (canBindUnkeyedOneToOne) {
+    for (let position = 0; position < unattributedGroupIndices.length; position += 1) {
+      const groupIndex = unattributedGroupIndices[position]
+      const scheduledCtx = unkeyedContexts[position]
+      if (groupIndex !== undefined && scheduledCtx !== undefined) {
+        unkeyedByGroupIndex.set(groupIndex, scheduledCtx)
+      }
+    }
+  }
+
+  return baseGroups.map((group, index) => {
+    const boundUnkeyed = unkeyedByGroupIndex.get(index)
+    const effectiveTurnContext = group.turnContext ?? boundUnkeyed
+    const contextUserId = readNonEmptyString(effectiveTurnContext?.userId)
+    const hasAmbiguousSpeaker = group.principalIds.size > 1
+    const singlePrincipalId =
+      group.principalIds.size === 1 ? (group.principalIds.values().next().value ?? null) : null
+    const speakerId = hasAmbiguousSpeaker ? null : (contextUserId ?? singlePrincipalId)
+
+    return {
+      turnId: group.turnId,
+      events: group.events,
+      turnContext: effectiveTurnContext,
+      principalIds: group.principalIds,
+      speakerId,
+      hasAmbiguousSpeaker,
+      isBoundFromUnkeyedQueue: boundUnkeyed !== undefined,
+    }
+  })
+}
+
+function partitionDialogueEventsIntoSegments(
+  dialogueEvents: readonly AgentEventRecord[],
+  turnContexts: ReadonlyMap<string, ExtractionSessionContext>,
+  unkeyedContexts: readonly ExtractionSessionContext[],
+  fallbackContext: ExtractionSessionContext,
+): readonly ExtractionSpeakerSegment[] {
+  const groups = buildTurnEventGroups(dialogueEvents, turnContexts, unkeyedContexts)
+  const distinctTurnIds = new Set<string>()
+  const distinctKnownSpeakers = new Set<string>()
+  for (const group of groups) {
+    distinctTurnIds.add(group.turnId)
+    if (group.speakerId !== null) distinctKnownSpeakers.add(group.speakerId)
+    for (const principalId of group.principalIds) distinctKnownSpeakers.add(principalId)
+  }
+
+  const fallbackUserId = readNonEmptyString(fallbackContext.userId)
+  const fallbackTurnId = readNonEmptyString(fallbackContext.turnId)
+  const isAmbiguousBatch =
+    distinctKnownSpeakers.size > 0 ||
+    (isGroupLikeMemoryScene(fallbackContext.scene) && distinctTurnIds.size > 1)
+
+  const segments: ExtractionSpeakerSegment[] = []
+  for (const group of groups) {
+    const isFallbackMismatch = fallbackTurnId !== null && fallbackTurnId !== group.turnId
+    const canUseFallbackSpeaker =
+      !group.hasAmbiguousSpeaker &&
+      group.speakerId === null &&
+      !isAmbiguousBatch &&
+      !isFallbackMismatch
+    const resolvedUserId = group.speakerId ?? (canUseFallbackSpeaker ? fallbackUserId : null)
+    const speakerKey =
+      resolvedUserId !== null
+        ? `${SPEAKER_SEGMENT_KEY_PREFIX}${resolvedUserId}`
+        : `${AMBIGUOUS_SEGMENT_KEY_PREFIX}${group.hasAmbiguousSpeaker ? group.turnId : AMBIGUOUS_BATCH_SCOPE}`
+
+    const unkeyedIncrement = group.isBoundFromUnkeyedQueue ? 1 : 0
+    const previous = segments[segments.length - 1]
+    if (previous !== undefined && previous.speakerKey === speakerKey) {
+      previous.turnIds.push(group.turnId)
+      previous.events.push(...group.events)
+      previous.consumedUnkeyedCount += unkeyedIncrement
+      continue
+    }
+
+    const turnIds = [group.turnId]
+    segments.push({
+      turnIds,
+      events: [...group.events],
+      speakerKey,
+      consumedUnkeyedCount: unkeyedIncrement,
+      context: buildSegmentContext(fallbackContext, group.turnContext, resolvedUserId, turnIds),
+    })
+  }
+
+  return segments.map((segment) =>
+    segment.turnIds.length > 1
+      ? {
+          ...segment,
+          context: buildSegmentContext(
+            fallbackContext,
+            undefined,
+            readNonEmptyString(segment.context.userId),
+            segment.turnIds,
+          ),
+        }
+      : segment,
+  )
 }
 
 function buildSkippedExtractionResult(sessionId: string, cursorSeq: number): ExtractionRunResult {

@@ -21,6 +21,7 @@ export {
   type DreamConsolidationReport,
   DreamConsolidator,
   type DreamConsolidatorOptions,
+  type DreamRunOptions,
   type NamespaceDreamReport,
   normalizeRelativeDates,
   type RelativeDateNormalizationResult,

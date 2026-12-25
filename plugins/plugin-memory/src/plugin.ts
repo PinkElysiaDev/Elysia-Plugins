@@ -64,6 +64,22 @@ const AGENT_SERVICE_KEY = 'agent'
 const IDENTITY_SERVICE_KEY = 'identity'
 const LLM_SERVICE_KEY = 'llm'
 const WEBUI_SERVICE_KEY = 'webui'
+const INTERNAL_SERVICE_EVENT = 'internal/service'
+const IDENTITY_USERS_MERGED_EVENT = 'identity/users-merged'
+const IDENTITY_MERGE_HOOK_NAME = 'plugin-memory:entries'
+const MEMORY_ENTRIES_TABLE = 'memory__entries'
+const MEMORY_EXTRACTION_CURSORS_TABLE = 'memory__extraction_cursors'
+const EXPLORER_DEFAULT_SORT_COLUMN = 'updated_at'
+const EXPLORER_DEFAULT_SORT_DIRECTION = 'desc' as const
+const MEMORY_NAV_PAGE_ID = 'memory'
+const MEMORY_NAV_PAGE_TITLE = '记忆浏览器'
+const MEMORY_NAV_PAGE_ICON = 'brain'
+const MEMORY_NAV_PAGE_ORDER = 40
+const MEMORY_NAV_PAGE_SECTION = 'workspace' as const
+const MEMORY_NAV_PAGE_ROUTE = 'memory'
+const MEMORY_NOT_INITIALIZED_ERROR_CODE = 'MEMORY_NOT_INITIALIZED'
+const MEMORY_NOT_INITIALIZED_ERROR_MESSAGE = 'MemoryPluginService has not been initialized yet'
+const HTTP_STATUS_SERVICE_UNAVAILABLE = 503
 const DEFAULT_DREAM_SWEEP_INTERVAL_MS = 6 * 60 * 60 * 1_000
 const MIN_MAINTENANCE_INTERVAL_MS = 10
 const DEFAULT_SHUTDOWN_DRAIN_MS = 5_000
@@ -165,6 +181,13 @@ declare module '@elysia-ai/kernel' {
   }
 }
 
+interface IdentityMergeHookSeam {
+  onUsersMerged(
+    listener: (event: IdentityUsersMergedEvent) => Promise<void>,
+    name?: string,
+  ): Disposable
+}
+
 function readNonEmptyString(value: unknown): string | null {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null
 }
@@ -173,12 +196,12 @@ function extractGuildIdFromMetadata(
   metadata: Readonly<Record<string, unknown>> | undefined,
 ): string | null {
   if (!isPlainRecord(metadata)) return null
-  const direct = readNonEmptyString(metadata.guildId)
-  if (direct !== null) return direct
+  const directGuildId = readNonEmptyString(metadata.guildId)
+  if (directGuildId !== null) return directGuildId
   const fusionTarget = metadata[FUSION_TARGET_METADATA_KEY]
   if (isPlainRecord(fusionTarget)) {
-    const nested = readNonEmptyString(fusionTarget.guildId)
-    if (nested !== null) return nested
+    const targetGuildId = readNonEmptyString(fusionTarget.guildId)
+    if (targetGuildId !== null) return targetGuildId
   }
   const fusionScope = metadata[FUSION_SCOPE_METADATA_KEY]
   if (isPlainRecord(fusionScope)) {
@@ -195,15 +218,16 @@ function resolveSessionMemoryScene(
   if (isPlainRecord(metadata)) {
     const fusionTarget = metadata[FUSION_TARGET_METADATA_KEY]
     if (isPlainRecord(fusionTarget) && typeof fusionTarget.isDirect === 'boolean') {
-      return fusionTarget.isDirect
-        ? MemoryScene.DIRECT
-        : guildId !== null
-          ? MemoryScene.GROUP
-          : MemoryScene.CHANNEL
+      if (fusionTarget.isDirect) return MemoryScene.DIRECT
+      return guildId !== null ? MemoryScene.GROUP : MemoryScene.CHANNEL
     }
-    if (metadata.scene === MemoryScene.DIRECT) return MemoryScene.DIRECT
-    if (metadata.scene === MemoryScene.GROUP) return MemoryScene.GROUP
-    if (metadata.scene === MemoryScene.CHANNEL) return MemoryScene.CHANNEL
+    if (
+      metadata.scene === MemoryScene.DIRECT ||
+      metadata.scene === MemoryScene.GROUP ||
+      metadata.scene === MemoryScene.CHANNEL
+    ) {
+      return metadata.scene
+    }
   }
   if (
     session.conversationKey.startsWith(DIRECT_KEY_PREFIX) ||
@@ -232,6 +256,7 @@ function buildExtractionContextFromTurnEnd(
     guildId,
     channelId: session.channelId,
     userId,
+    turnId: event.turnId,
     isAdminSession: event.principal?.isAdmin === true,
   })
 }
@@ -240,39 +265,54 @@ function collectSessionNamespaces(
   context: ExtractionSessionContext,
 ): readonly MemoryNamespaceCoordinate[] {
   const namespaces: MemoryNamespaceCoordinate[] = []
-  if (context.userId && context.userId.trim().length > 0) {
-    namespaces.push({ type: MemoryNamespaceType.USER, id: context.userId.trim() })
+  const userId = readNonEmptyString(context.userId)
+  if (userId !== null) {
+    namespaces.push({ type: MemoryNamespaceType.USER, id: userId })
   }
   if (context.scene === MemoryScene.DIRECT) return namespaces
-  if (context.guildId && context.guildId.trim().length > 0) {
+  const guildId = readNonEmptyString(context.guildId)
+  if (guildId !== null) {
     namespaces.push({
       type: MemoryNamespaceType.GUILD,
-      id: formatScopedNamespaceId(context.platform, context.guildId),
+      id: formatScopedNamespaceId(context.platform, guildId),
     })
   }
-  if (context.channelId && context.channelId.trim().length > 0) {
+  const channelId = readNonEmptyString(context.channelId)
+  if (channelId !== null) {
     namespaces.push({
       type: MemoryNamespaceType.CHANNEL,
-      id: formatScopedNamespaceId(context.platform, context.channelId),
+      id: formatScopedNamespaceId(context.platform, channelId),
     })
   }
   return namespaces
 }
 
-function isAgentAttachable(value: unknown): value is AgentServiceApi {
+type AttachableAgentService = AgentServiceApi & {
+  readonly attachMemoryProvider: NonNullable<AgentServiceApi['attachMemoryProvider']>
+}
+
+function isAgentAttachable(candidate: unknown): candidate is AttachableAgentService {
   return (
-    value !== null &&
-    typeof value === 'object' &&
-    typeof (value as AgentServiceApi).attachMemoryProvider === 'function'
+    candidate !== null &&
+    typeof candidate === 'object' &&
+    typeof (candidate as AgentServiceApi).attachMemoryProvider === 'function'
   )
 }
 
-function isWebuiExplorerSeam(value: unknown): value is WebuiMemoryExplorerSeam {
+function isWebuiExplorerSeam(candidate: unknown): candidate is WebuiMemoryExplorerSeam {
   return (
-    value !== null &&
-    typeof value === 'object' &&
-    (typeof (value as WebuiMemoryExplorerSeam).registerExplorerTable === 'function' ||
-      typeof (value as WebuiMemoryExplorerSeam).registerNavPage === 'function')
+    candidate !== null &&
+    typeof candidate === 'object' &&
+    (typeof (candidate as WebuiMemoryExplorerSeam).registerExplorerTable === 'function' ||
+      typeof (candidate as WebuiMemoryExplorerSeam).registerNavPage === 'function')
+  )
+}
+
+function isIdentityMergeHookSeam(candidate: unknown): candidate is IdentityMergeHookSeam {
+  return (
+    candidate !== null &&
+    typeof candidate === 'object' &&
+    typeof (candidate as IdentityMergeHookSeam).onUsersMerged === 'function'
   )
 }
 
@@ -292,12 +332,15 @@ export class MemoryPluginService extends Service {
   private readonly runtimeOptions: MemoryPluginRuntimeOptions
   private readonly now: () => number
   private readonly activeTasks = new Set<Promise<void>>()
+  private readonly inFlightDreamNamespaces = new Set<string>()
+  private readonly handledMergeEvents = new WeakSet<IdentityUsersMergedEvent>()
 
   private memoryServiceInstance: MemoryService | null = null
   private extractorInstance: MemoryExtractor | null = null
   private dreamInstance: DreamConsolidator | null = null
   private detachFromAgent: Disposable | null = null
   private detachFromWebui: Disposable | null = null
+  private detachFromIdentity: Disposable | null = null
   private isInitialized = false
 
   constructor(
@@ -314,26 +357,17 @@ export class MemoryPluginService extends Service {
 
   /** Four-dimensional `MemoryService` operating exclusively on `memory__entries`. */
   get service(): MemoryService {
-    if (this.memoryServiceInstance === null) {
-      throw new Error('MemoryPluginService has not been initialized yet')
-    }
-    return this.memoryServiceInstance
+    return this.requireInitializedSubsystem(this.memoryServiceInstance)
   }
 
   /** Background post-turn `MemoryExtractor` persisting cursors in `memory__extraction_cursors`. */
   get extractor(): MemoryExtractor {
-    if (this.extractorInstance === null) {
-      throw new Error('MemoryPluginService has not been initialized yet')
-    }
-    return this.extractorInstance
+    return this.requireInitializedSubsystem(this.extractorInstance)
   }
 
   /** Periodic `DreamConsolidator` deduplicating and pruning `memory__entries`. */
   get dream(): DreamConsolidator {
-    if (this.dreamInstance === null) {
-      throw new Error('MemoryPluginService has not been initialized yet')
-    }
-    return this.dreamInstance
+    return this.requireInitializedSubsystem(this.dreamInstance)
   }
 
   /**
@@ -364,43 +398,17 @@ export class MemoryPluginService extends Service {
 
       this.attachAgentIfAvailable()
       this.attachWebuiExplorerIfAvailable()
-
-      const handledMergeEvents = new WeakSet<IdentityUsersMergedEvent>()
-      const runDedupedMergeRebind = async (event: IdentityUsersMergedEvent): Promise<void> => {
-        if (handledMergeEvents.has(event)) return
-        handledMergeEvents.add(event)
-        await this.handleIdentityUsersMerged(event, logger)
-      }
-      let detachDirectIdentityMerge: Disposable | null = null
-      const bindDirectIdentityMerge = (identityCandidate: unknown): void => {
-        detachDirectIdentityMerge?.()
-        detachDirectIdentityMerge = null
-        const seam = identityCandidate as
-          | {
-              onUsersMerged?(
-                listener: (event: IdentityUsersMergedEvent) => Promise<void>,
-                name?: string,
-              ): Disposable
-            }
-          | undefined
-        if (typeof seam?.onUsersMerged === 'function') {
-          detachDirectIdentityMerge = seam.onUsersMerged(
-            runDedupedMergeRebind,
-            'plugin-memory:entries',
-          )
-        }
-      }
-      bindDirectIdentityMerge(this.serviceCtx.get(IDENTITY_SERVICE_KEY, true))
+      this.bindIdentityMergeHook(this.serviceCtx.get(IDENTITY_SERVICE_KEY, true), logger)
 
       const unsubscribeServiceEvents = this.serviceCtx.on(
-        'internal/service',
-        (serviceName, value) => {
+        INTERNAL_SERVICE_EVENT,
+        (serviceName, serviceCandidate) => {
           if (serviceName === AGENT_SERVICE_KEY) {
-            this.handleAgentServiceChanged(value)
+            this.handleAgentServiceChanged(serviceCandidate)
           } else if (serviceName === WEBUI_SERVICE_KEY) {
-            this.handleWebuiServiceChanged(value)
+            this.handleWebuiServiceChanged(serviceCandidate)
           } else if (serviceName === IDENTITY_SERVICE_KEY) {
-            bindDirectIdentityMerge(value)
+            this.handleIdentityServiceChanged(serviceCandidate, logger)
           }
         },
       )
@@ -408,8 +416,8 @@ export class MemoryPluginService extends Service {
       const unsubscribeTurnEnd = this.serviceCtx.on(AgentEventName.TURN_END, (event) =>
         this.handleTurnEnd(event, logger),
       )
-      const unsubscribeIdentityMerged = this.serviceCtx.on('identity/users-merged', (event) =>
-        runDedupedMergeRebind(event),
+      const unsubscribeIdentityMerged = this.serviceCtx.on(IDENTITY_USERS_MERGED_EVENT, (event) =>
+        this.runDedupedIdentityMerge(event, logger),
       )
 
       const sweepIntervalMs = Math.max(
@@ -423,8 +431,7 @@ export class MemoryPluginService extends Service {
       return async () => {
         this.isInitialized = false
         stopDreamTimer()
-        detachDirectIdentityMerge?.()
-        detachDirectIdentityMerge = null
+        this.detachIdentity()
         unsubscribeIdentityMerged()
         unsubscribeTurnEnd()
         unsubscribeServiceEvents()
@@ -437,6 +444,13 @@ export class MemoryPluginService extends Service {
         this.dreamInstance = null
       }
     }, MEMORY_EFFECT_LABEL)
+  }
+
+  private requireInitializedSubsystem<TSubsystem>(instance: TSubsystem | null): TSubsystem {
+    if (instance === null) {
+      throw new Error(MEMORY_NOT_INITIALIZED_ERROR_MESSAGE)
+    }
+    return instance
   }
 
   private createExtractorSubsystem(
@@ -485,21 +499,20 @@ export class MemoryPluginService extends Service {
     }
   }
 
-  private handleAgentServiceChanged(value: unknown): void {
+  private handleAgentServiceChanged(serviceCandidate: unknown): void {
     if (!this.isInitialized) return
-    if (isAgentAttachable(value)) {
-      this.bindToAgent(value)
+    if (isAgentAttachable(serviceCandidate)) {
+      this.bindToAgent(serviceCandidate)
       return
     }
     this.detachAgent()
   }
 
-  private bindToAgent(agent: AgentServiceApi): void {
+  private bindToAgent(agent: AttachableAgentService): void {
     if (
       this.memoryServiceInstance === null ||
       this.extractorInstance === null ||
-      this.dreamInstance === null ||
-      typeof agent.attachMemoryProvider !== 'function'
+      this.dreamInstance === null
     ) {
       return
     }
@@ -524,10 +537,10 @@ export class MemoryPluginService extends Service {
     }
   }
 
-  private handleWebuiServiceChanged(value: unknown): void {
+  private handleWebuiServiceChanged(serviceCandidate: unknown): void {
     if (!this.isInitialized) return
-    if (isWebuiExplorerSeam(value)) {
-      this.bindToWebui(value)
+    if (isWebuiExplorerSeam(serviceCandidate)) {
+      this.bindToWebui(serviceCandidate)
       return
     }
     this.detachWebui()
@@ -539,27 +552,27 @@ export class MemoryPluginService extends Service {
     if (typeof webui.registerExplorerTable === 'function') {
       disposables.push(
         webui.registerExplorerTable({
-          table: 'memory__entries',
-          defaultSortColumn: 'updated_at',
-          defaultSortDirection: 'desc',
+          table: MEMORY_ENTRIES_TABLE,
+          defaultSortColumn: EXPLORER_DEFAULT_SORT_COLUMN,
+          defaultSortDirection: EXPLORER_DEFAULT_SORT_DIRECTION,
         }),
         webui.registerExplorerTable({
-          table: 'memory__extraction_cursors',
-          defaultSortColumn: 'updated_at',
-          defaultSortDirection: 'desc',
+          table: MEMORY_EXTRACTION_CURSORS_TABLE,
+          defaultSortColumn: EXPLORER_DEFAULT_SORT_COLUMN,
+          defaultSortDirection: EXPLORER_DEFAULT_SORT_DIRECTION,
         }),
       )
     }
     if (typeof webui.registerNavPage === 'function') {
       disposables.push(
         webui.registerNavPage({
-          id: 'memory',
+          id: MEMORY_NAV_PAGE_ID,
           pluginId: MEMORY_PACKAGE_NAME,
-          title: '记忆浏览器',
-          icon: 'brain',
-          order: 40,
-          section: 'workspace',
-          builtinRoute: 'memory',
+          title: MEMORY_NAV_PAGE_TITLE,
+          icon: MEMORY_NAV_PAGE_ICON,
+          order: MEMORY_NAV_PAGE_ORDER,
+          section: MEMORY_NAV_PAGE_SECTION,
+          builtinRoute: MEMORY_NAV_PAGE_ROUTE,
         }),
       )
     }
@@ -576,6 +589,41 @@ export class MemoryPluginService extends Service {
     detach?.()
   }
 
+  private handleIdentityServiceChanged(
+    serviceCandidate: unknown,
+    logger: ReturnType<Context['logger']>,
+  ): void {
+    if (!this.isInitialized) return
+    this.bindIdentityMergeHook(serviceCandidate, logger)
+  }
+
+  private bindIdentityMergeHook(
+    identityCandidate: unknown,
+    logger: ReturnType<Context['logger']>,
+  ): void {
+    this.detachIdentity()
+    if (!isIdentityMergeHookSeam(identityCandidate)) return
+    this.detachFromIdentity = identityCandidate.onUsersMerged(
+      (event) => this.runDedupedIdentityMerge(event, logger),
+      IDENTITY_MERGE_HOOK_NAME,
+    )
+  }
+
+  private detachIdentity(): void {
+    const detach = this.detachFromIdentity
+    this.detachFromIdentity = null
+    detach?.()
+  }
+
+  private async runDedupedIdentityMerge(
+    event: IdentityUsersMergedEvent,
+    logger: ReturnType<Context['logger']>,
+  ): Promise<void> {
+    if (this.handledMergeEvents.has(event)) return
+    this.handledMergeEvents.add(event)
+    await this.handleIdentityUsersMerged(event, logger)
+  }
+
   private startDreamSweepTimer(
     intervalMs: number,
     dream: DreamConsolidator,
@@ -587,7 +635,7 @@ export class MemoryPluginService extends Service {
       if (isStopped || isRunning) return
       isRunning = true
       const task = dream
-        .runDream()
+        .runDream(undefined, { force: true })
         .then(() => undefined)
         .catch((error: unknown) => {
           logger.warn({ err: error }, 'scheduled dream consolidation sweep failed')
@@ -612,6 +660,35 @@ export class MemoryPluginService extends Service {
     this.activeTasks.add(tracked)
   }
 
+  private scheduleTurnEndDreamChecks(
+    namespaces: readonly MemoryNamespaceCoordinate[],
+    logger: ReturnType<Context['logger']>,
+  ): void {
+    const dream = this.dreamInstance
+    if (dream === null) return
+    for (const namespace of namespaces) {
+      const namespaceKey = `${namespace.type}:${namespace.id}`
+      if (this.inFlightDreamNamespaces.has(namespaceKey)) continue
+      this.inFlightDreamNamespaces.add(namespaceKey)
+      const task = (async () => {
+        if (!this.isInitialized) return
+        if (await dream.shouldTriggerForNamespace(namespace)) {
+          await dream.runForNamespace(namespace)
+        }
+      })()
+        .catch((error: unknown) => {
+          logger.warn(
+            { err: error, namespaceType: namespace.type, namespaceId: namespace.id },
+            'post-turn dream consolidation check failed',
+          )
+        })
+        .finally(() => {
+          this.inFlightDreamNamespaces.delete(namespaceKey)
+        })
+      this.trackTask(task)
+    }
+  }
+
   private async handleTurnEnd(
     event: AgentTurnEndEvent,
     logger: ReturnType<Context['logger']>,
@@ -633,13 +710,9 @@ export class MemoryPluginService extends Service {
       if (!session || session.parentSessionId !== null || this.extractorInstance.isClosed) {
         return
       }
-      const extractionCtx = buildExtractionContextFromTurnEnd(session, event)
-      this.extractorInstance.schedule(extractionCtx)
-      for (const namespace of collectSessionNamespaces(extractionCtx)) {
-        if (await this.dreamInstance.shouldTriggerForNamespace(namespace)) {
-          await this.dreamInstance.runForNamespace(namespace)
-        }
-      }
+      const extractionContext = buildExtractionContextFromTurnEnd(session, event)
+      this.extractorInstance.schedule(extractionContext)
+      this.scheduleTurnEndDreamChecks(collectSessionNamespaces(extractionContext), logger)
     } catch (error: unknown) {
       logger.warn(
         { err: error, sessionId: event.sessionId, turnId: event.turnId },
@@ -655,10 +728,10 @@ export class MemoryPluginService extends Service {
     if (event.mergedPairs.length === 0) return
     if (!this.isInitialized) {
       throw new ElysiaError({
-        code: 'MEMORY_NOT_INITIALIZED',
+        code: MEMORY_NOT_INITIALIZED_ERROR_CODE,
         domain: ErrorDomain.AGENT,
         message: 'MemoryPluginService is not initialized; cannot rebind merged user memories',
-        httpStatus: 503,
+        httpStatus: HTTP_STATUS_SERVICE_UNAVAILABLE,
         retryable: true,
       })
     }
@@ -670,7 +743,7 @@ export class MemoryPluginService extends Service {
       for (const pair of event.mergedPairs) {
         if (pair.fromUserId === pair.toUserId) continue
         const update = await memoryTrx
-          .updateTable('memory__entries')
+          .updateTable(MEMORY_ENTRIES_TABLE)
           .set({ namespace_id: pair.toUserId, updated_at: nowMs })
           .where('namespace_type', '=', MemoryNamespaceType.USER)
           .where('namespace_id', '=', pair.fromUserId)
